@@ -25,13 +25,12 @@ if [[ ! -f $CONFIG_FILE ]]; then
 fi
 
 # Use environment variables or defaults for repo config
-# 上游为官方 immortalwrt/immortalwrt master（apk 体系、内核 6.18.68）；NSS 生态经
-# 仓库根独立 overlay（nss-overlay/ + apply-nss.sh）注入，与设备层解耦
-# （设备专属文件在 nn6000v2/device-overlay/，由 device.sh 应用）
+# 上游为官方 immortalwrt/immortalwrt master（apk 体系、内核 6.18.68）；
+# ppe-only 实验分支：使用上游自带的 qca_edma + qca_ppe（PPE）路径，不注入 NSS overlay
 REPO_URL=${REPO_URL:-https://github.com/immortalwrt/immortalwrt.git}
 REPO_BRANCH=${REPO_BRANCH:-master}
 
-BUILD_DIR=${BUILD_DIR:-imm-nss}
+BUILD_DIR=${BUILD_DIR:-imm-ppe}
 COMMIT_HASH=${COMMIT_HASH:-none}
 
 # 给固件文件添加版本号后缀
@@ -195,41 +194,6 @@ modify_kernel_size() {
 
 modify_kernel_size
 
-# 防御性覆盖 GL-AX1800 的 dts 为已知健康版本
-# 背景: VIKINGYFY main 与 upstream/master 合并（commit 6353e1f "Merge remote-tracking
-#       branch 'upstream/master'"）曾造成 ipq60xx.mk / 多个 dts 冲突，其 merge 窗口期
-#       ipq6000-glinet.dtsi 的 include 链损坏导致 dtc phandle_references 报错
-#       （dp1-dp5 引用无法解析），连累整个 ipq60xx 内核 DTS 编译失败。
-#       当前上游已修复，本函数为防御性保险：若上游再次 merge 破坏 glinet 系列 dts，
-#       构建时强制覆盖为已知健康版本，保证 link_nn6000 的共享 dtsi（ipq6018-ess.dtsi
-#       等）不受影响。link_nn6000 自身不依赖 ipq6000-glinet.dtsi，覆盖仅影响 gl-ax1800
-#       设备定义，不改变我们目标设备行为。
-# 注意: 覆盖会丢弃上游对 glinet 系列 dts 的未来改进（本仓库仅使用 link_nn6000，
-#       影响可忽略）。上游彻底修复并稳定后可移除本函数。
-restore_glinet_dts() {
-    local dts_dir="$BASE_PATH/../$BUILD_DIR/target/linux/qualcommax/dts"
-    local patch_dir="$BASE_PATH/patches"
-
-    if [ ! -d "$dts_dir" ]; then
-        # M10: set -e 下 return 1 必中止构建 —— 消息如实标注（dts 目录缺失 = 树不完整）
-        echo "✗ Error: qualcommax dts dir not found at $dts_dir，无法执行 glinet dts 防御性恢复，中止构建" >&2
-        return 1
-    fi
-
-    # 仅当上游文件缺失或 include 链明显损坏（缺少 ipq6018-ess.dtsi）时才覆盖，
-    # 避免每次构建都无谓地覆盖上游改进
-    if [ ! -f "$dts_dir/ipq6000-glinet.dtsi" ] || \
-       ! grep -q 'ipq6018-ess.dtsi' "$dts_dir/ipq6000-glinet.dtsi"; then
-        echo "✓ Restoring healthy glinet dts (gl-ax1800 include chain) from patches/"
-        \cp -f "$patch_dir/ipq6000-glinet.dtsi" "$dts_dir/ipq6000-glinet.dtsi"
-        \cp -f "$patch_dir/ipq6000-gl-ax1800.dts" "$dts_dir/ipq6000-gl-ax1800.dts"
-    else
-        echo "✓ glinet dts include chain intact, skip restore"
-    fi
-}
-
-restore_glinet_dts
-
 # 仅保留 link_nn6000-v2，禁用 VIKINGYFY 其余 ipq60xx 设备的 DTB/镜像编译
 # 背景: 本 .config 仅显式声明 link_nn6000-v2=y，未对 VIKINGYFY 其余 31 个
 #       ipq60xx 设备写 =n。实际构建中观察到 glinet_gl-ax1800 的 DTS 被编译，
@@ -355,8 +319,8 @@ if [[ "$Dev" != *"nowifi"* ]]; then
     fi
 
     # 2026-12-28 切 immortalwrt master 增补: master 的 ipq60xx/target.mk 有
-    #   DEFAULT_PACKAGES += ath11k-firmware-ipq6018-ddwrt（nss.sh 已把 -ipq6018 改为
-    #   -ddwrt），同为 DEFAULT_PACKAGES 优先级高于 .config =n，不删则 nowifi 仍带
+    #   DEFAULT_PACKAGES += ath11k-firmware-ipq6018（本 ppe-only 分支用上游默认名），
+    #   同为 DEFAULT_PACKAGES 优先级高于 .config =n，不删则 nowifi 仍带
     #   ath11k 固件（lib/firmware/ath11k/，体检 H5 变体判据失败）。同款备份 + EXIT trap。
     tgt_mk="$BASE_PATH/../$BUILD_DIR/target/linux/qualcommax/ipq60xx/target.mk"
     if [ -f "$tgt_mk" ]; then

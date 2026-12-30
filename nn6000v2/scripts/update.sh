@@ -32,18 +32,15 @@ source "$SCRIPT_DIR/general.sh"
 source "$SCRIPT_DIR/feeds.sh"
 source "$SCRIPT_DIR/packages.sh"
 source "$SCRIPT_DIR/system.sh"
-source "$SCRIPT_DIR/nss.sh"
-source "$SCRIPT_DIR/device.sh"
 
 
 main() {
     clone_repo
     clean_up
     reset_feeds_conf
-    # NSS overlay 已解耦到仓库根 apply-nss.sh（通用 NSS）+ 设备层 device.sh（Link NN6000 v2）
-    # （必须在 fix_nss_conn_limit / fix_nn6000_gpio_conflict 等依赖 overlay 文件的步骤之前）
-    apply_nss_overlay
-    apply_device_overlay
+    # ppe-only 实验分支：不应用任何 NSS overlay / 设备层 dts 覆盖，直接使用
+    # 上游 immortalwrt/immortalwrt master 自带的 qca_edma + qca_ppe 驱动与
+    # ipq6000-link.dtsi / ipq6000-nn6000-v2.dts（&swport1..5 + &edma + &switch PPE）
     fix_libffi_missing
     update_feeds
     fix_miniupnpd_patches
@@ -60,7 +57,6 @@ main() {
     dedupe_feed_packages
     fix_default_set
     fix_mk_def_depends
-    fix_nss_conn_limit
     fix_uwsgi_start_priority
     update_default_lan_addr
     update_affinity_script
@@ -68,7 +64,7 @@ main() {
     install_istorex_fixes
     # 2026-12-28 切 immortalwrt master 后以下三项不再需要（master 已含）:
     #   openssl 3.5.10 / dropbear 2026.95 / dnsmasq 安全补丁（上游已在主仓库）
-    #   内核已为 6.18.68，且 master 自带 0917/0918/0919 时钟补丁（与 patches/kernel 重名）
+    #   内核已为 6.18.68（ppe-only 分支已删除旧 patches/kernel 素材及升级/补丁函数）
     fix_nn6000_gpio_conflict
     install_tuning_scripts
     install_overlay_shadow
@@ -76,7 +72,6 @@ main() {
     update_dnsmasq_conf
     change_cpuusage
     set_custom_task
-    update_nss_diag
     add_backup_info_to_sysupgrade
     remove_attendedsysupgrade
     fix_rust_compile_error

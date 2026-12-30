@@ -3,7 +3,7 @@ name: NN6000v2_Release
 on:
   push:
     branches:
-      - master
+      - ppe-only
   workflow_dispatch:
     inputs:
       pppoe_username:
@@ -20,10 +20,10 @@ on:
     - cron: '17 20 * * 0'
 
 env:
-  DEVICE_MODEL: link_nn6000v2_immwrt
+  DEVICE_MODEL: link_nn6000v2_ppe
   REPO_URL: https://github.com/${{ github.repository }}.git
-  REPO_BRANCH: master
-  BUILD_DIR: imm-nss
+  REPO_BRANCH: ppe-only
+  BUILD_DIR: imm-ppe
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
 jobs:
@@ -271,6 +271,7 @@ jobs:
             echo "- 账户：root"
             echo "- 密码：无"
             echo "- no_wifi 后缀的版本未包含 WIFI 驱动程序"
+            echo "- ppe-only 实验分支：仅使用上游 qca_edma/qca_ppe（无 NSS/ECM 栈）"
           } > release_body.txt
 
       - name: Release Firmware
@@ -285,7 +286,7 @@ jobs:
             ./firmware/*.fip
             ./firmware/*.ubi
           body_path: ./release_body.txt
-          make_latest: true
+          make_latest: false
 
       - name: Cleanup Old Versions
         continue-on-error: true

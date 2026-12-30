@@ -22,7 +22,7 @@ fix_default_set() {
     #     注意后缀必须是 .locations（复数）：/etc/config/nginx 的 include 是
     #     conf.d/*.locations，单数文件通配不中、从未被加载（2026-10-20 设备实测）
     #   - uhttpd 自启禁用移入 system_tune（每次开机幂等，抗备份还原）
-    #   - nss_freq high 由 nss_tune 运行期强制（998 删除，避免一次性脚本被白化）
+    #   - ppe-only 分支无 NSS，nss_tune / 998_set_nss_freq 均已移除（无 NSS 频率需调优）
     install -Dm644 "$BASE_PATH/patches/wwan.js" "$BUILD_DIR/package/base-files/files/www/luci-static/resources/protocol/wwan.js"
     install -Dm644 "$BASE_PATH/patches/quickstart_icons.locations" "$BUILD_DIR/package/base-files/files/etc/nginx/conf.d/quickstart_icons.locations"
     # 999_harden_firewall 已移除：与 fix_firewall_harden (init.d, START=18) 完全重复，
@@ -83,29 +83,6 @@ fix_kconfig_recursive_dependency() {
         sed -i 's/<PACKAGE_\$pkgname/!=y/g' "$file"
         echo "已修复 package-metadata.pl 的 Kconfig 递归依赖生成逻辑。"
     fi
-}
-
-fix_nss_conn_limit() {
-    # NSS 连接表 IPv4/IPv6 份额再平衡（总量不变 8192，仅倾斜给 IPv4）
-    # 机制: 官方 hook — include/kernel.mk ModuleAutoLoad 读取 MODPARAMS.<module>
-    #       生成 /etc/modules.d/32-qca-nss-drv 的 "module arg=value" 行，
-    #       kmodloader/modprobe 加载时传入 module_param。
-    # 依据: QSDK nss_hlos_if.h: NSS_DEFAULT_NUM_CONN=4096（真机实测 4096/4096）、
-    #       NSS_MAX_TOTAL_NUM_CONN_IPV4_IPV6=8196 → 4096+4096=8192 已是实际天花板，
-    #       故只重新分配不抬总量: 6144+2048=8192（与现网已验证总量完全相同，零越界风险）。
-    # 参数为 S_IRUGO 只读，不能运行时热改，只能加载时传入。
-    # 回滚: 删除本函数新增的 MODPARAMS 行即可恢复默认 4096/4096。
-    local mk="$BUILD_DIR/package/qca-nss/qca-nss-drv/Makefile"
-    if [ ! -f "$mk" ]; then
-        echo "qca-nss-drv Makefile not found, skip nss conn limit fix"
-        return 0
-    fi
-    if grep -q 'MODPARAMS.qca-nss-drv' "$mk"; then
-        echo "qca-nss-drv MODPARAMS already set, skip"
-        return 0
-    fi
-    sed -i '/AUTOLOAD:=$(call AutoLoad,32,qca-nss-drv)/a\  MODPARAMS.qca-nss-drv:=max_ipv4_conn=6144 max_ipv6_conn=2048' "$mk"
-    echo "qca-nss-drv MODPARAMS 已设置: max_ipv4_conn=6144 max_ipv6_conn=2048 (总量 8192 不变)"
 }
 
 update_default_lan_addr() {
@@ -230,12 +207,9 @@ EOF
     echo "已禁用 ipq6000-link.dtsi 中与 WPS 键冲突的 blsp1_i2c3 (GPIO_42)"
 }
 
-# 安装 NSS / sysctl 调优脚本：
-#  - nss_tune (START=27): 纯有线场景的 NSS n2h/pbuf 调优（官方
-#    qca-nss-pbuf.init 受 CONFIG_ATH11K_NSS_SUPPORT + ath11k 运行时检查限制，
-#    nowifi 设备不生效）
-#  - sysctl_custom 已移除：zz-custom.conf 字典序在 qca-nss-ecm.conf 之后，
-#    START=11 阶段自动覆盖，无需运行时重新应用
+# 安装运行期调优/加固脚本（ppe-only 分支已移除 nss_tune）：
+#  - fix_firewall_harden / system_tune / ssh_harden
+#  - sysctl_custom 已移除：zz-custom.conf 由 sysctl init 在 START=11 加载，无需运行时重新应用
 install_tuning_scripts() {
     local target_dir="$BUILD_DIR/target/linux/qualcommax"
 
@@ -245,8 +219,6 @@ install_tuning_scripts() {
         return 1
     fi
 
-    install -Dm755 "$BASE_PATH/patches/nss_tune" \
-        "$target_dir/base-files/etc/init.d/nss_tune"
     install -Dm755 "$BASE_PATH/patches/fix_firewall_harden" \
         "$target_dir/base-files/etc/init.d/fix_firewall_harden"
     install -Dm755 "$BASE_PATH/patches/system_tune" \
@@ -256,7 +228,7 @@ install_tuning_scripts() {
     # 只在 keyfile 含 >=1 行 ssh-* 公钥时才改配置，否则告警并保持原状（防锁死）
     install -Dm755 "$BASE_PATH/patches/ssh_harden" \
         "$target_dir/base-files/etc/init.d/ssh_harden"
-    echo "已安装 nss_tune / fix_firewall_harden / system_tune / ssh_harden 脚本（sysctl_custom 已移除）"
+    echo "已安装 fix_firewall_harden / system_tune / ssh_harden 脚本（ppe-only，无 nss_tune；sysctl_custom 已移除）"
 }
 
 # H3+H4: overlay 遮蔽修复（START=01，早于全部被托管脚本）
@@ -342,13 +314,6 @@ set_custom_task() {
     fi
     chmod 600 "$cron_file"
     echo "已写入 cron 任务到 base-files（构建时，追加模式）"
-}
-
-update_nss_diag() {
-    local file="$BUILD_DIR/package/base-files/files/usr/bin/nss_diag.sh"
-    mkdir -p "$(dirname "$file")"
-    install -Dm755 "$BASE_PATH/patches/nss_diag.sh" "$file"
-    echo "已安装 nss_diag.sh 到 /usr/bin/"
 }
 
 # 2026-10-30 移除 fix_compile_coremark：上游 coremark Makefile 的 Build/Compile
@@ -910,144 +875,6 @@ restore_rust_feed() {
         exit 1
     fi
     echo "已恢复 feeds/packages/lang/rust（1d995816，rust 1.96.1，源自 patches/upstream/rust）"
-}
-
-# ---------- 内核 6.18.55 -> 6.18.68 升级素材（2026-12-28）----------
-# 背景: 构建基线 VIKINGYFY/immortalwrt main 冻结于 f9b0ce7(2026-10-15)，其
-#   target/linux/generic/kernel-6.18 仍为 .55，导致产物内核停在 6.18.55；
-#   上游活跃分支 owrt 删除 NSS offload 不能切换（见 patches/upstream/README.md）。
-# 做法: 按 openwrt 官方 6.18.55 -> 6.18.68 的 12 个 bump 提交（a1b5d54cf90f …
-#   a543300255d1）的逐文件 diff 合并到 main 的 6.18 补丁/配置集，整理为单文件
-#   upgrade.patch（编译期零联网，符合 B2），核对基线补丁计数后由 git apply 原子应用:
-#     - 113 个补丁替换为 bump 后版本，13 个被内核吸收/上游删除的补丁删除；
-#     - 3 个 main 特有补丁手工 rebase 到 6.68（pending 403、qualcommax 0600-1/0600-4）；
-#     - 9 个与 openwrt 分叉的补丁保留 main 语义（实测可应用，仅行号偏移）；
-#     - kernel-6.18 改为 .68 + 新 hash；config-6.18 补 RTC_HCTOSYS_TIME32_LIMIT；
-#       config-filter 的 CC_ 过滤正则补 OPT。
-#   应用后断言版本串/hash/关键配置行与四个补丁目录计数；上游漂移导致 git apply
-#   校验失败或计数不符时硬失败（不静默半打）。须在 install_kernel_patches 之前调用
-#   （后者会向 qualcommax 补丁目录追加 0918/0919 两个补丁，改变计数）。
-# 移除条件: 构建基线切到已含 6.18.68（或更高）且保留 NSS offload 的上游分支时，
-#   删除本函数、update.sh 调用与 patches/kernel/upgrade-6.68/ 目录。
-install_kernel_upgrade_6_68() {
-    local src="$BASE_PATH/patches/kernel/upgrade-6.68"
-    local patch="$src/upgrade.patch"
-    local gen="$BUILD_DIR/target/linux/generic"
-
-    if [ ! -f "$patch" ]; then
-        echo "错误: $patch 不存在，内核 6.68 升级素材缺失；中止构建" >&2
-        exit 1
-    fi
-    if [ ! -f "$gen/kernel-6.18" ] || [ ! -f "$gen/config-6.18" ] || [ ! -f "$gen/config-filter" ]; then
-        echo "错误: $BUILD_DIR/target/linux/generic 缺少 kernel-6.18/config-6.18/config-filter；中止构建" >&2
-        exit 1
-    fi
-
-    # 先核对基线补丁计数（main f9b0ce7 的 6.18 补丁数），上游增删补丁时提前硬失败
-    local d dir want n
-    for d in \
-        "target/linux/generic/backport-6.18:177" \
-        "target/linux/generic/pending-6.18:212" \
-        "target/linux/generic/hack-6.18:73" \
-        "target/linux/qualcommax/patches-6.18:111"
-    do
-        dir="${d%%:*}"
-        want="${d##*:}"
-        n=$(ls -1 "$BUILD_DIR/$dir"/*.patch 2>/dev/null | wc -l)
-        if [ "$n" -ne "$want" ]; then
-            echo "错误: $dir 基线补丁数 $n != $want（上游基线漂移，升级素材需重做）" >&2
-            exit 1
-        fi
-    done
-
-    # --check 原子校验：任一 hunk 失配即硬失败，不会留下半应用状态
-    if ! git -C "$BUILD_DIR" apply --check --whitespace=nowarn "$patch"; then
-        echo "错误: 内核 6.68 升级补丁无法应用到当前上游源码（VIKINGYFY main 已漂移？）；中止构建" >&2
-        exit 1
-    fi
-    git -C "$BUILD_DIR" apply --whitespace=nowarn "$patch"
-
-    local want_ver='LINUX_VERSION-6.18 = .68'
-    local want_hash='LINUX_KERNEL_HASH-6.18.68 = 9d7f704852de64d324b3583de3c639762895dfb4a00ef788a7109ac6591e340b'
-    if ! grep -qxF "$want_ver" "$gen/kernel-6.18" || ! grep -qxF "$want_hash" "$gen/kernel-6.18"; then
-        echo "错误: kernel-6.18 未变为 6.18.68（内容异常）" >&2
-        exit 1
-    fi
-    if [ "$(grep -c '^# CONFIG_RTC_HCTOSYS_TIME32_LIMIT is not set$' "$gen/config-6.18")" -ne 1 ]; then
-        echo "错误: config-6.18 未正确增补 CONFIG_RTC_HCTOSYS_TIME32_LIMIT" >&2
-        exit 1
-    fi
-    if ! grep -qxF '# CONFIG_CC_(CAN|HAS|IS|OPT|VERSION)_.* is not set' "$gen/config-filter"; then
-        echo "错误: config-filter 未更新 CC_OPT 过滤规则" >&2
-        exit 1
-    fi
-
-    for d in \
-        "target/linux/generic/backport-6.18:167" \
-        "target/linux/generic/pending-6.18:210" \
-        "target/linux/generic/hack-6.18:73" \
-        "target/linux/qualcommax/patches-6.18:110"
-    do
-        dir="${d%%:*}"
-        want="${d##*:}"
-        n=$(ls -1 "$BUILD_DIR/$dir"/*.patch 2>/dev/null | wc -l)
-        if [ "$n" -ne "$want" ]; then
-            echo "错误: $dir 补丁数 $n != $want（升级后 6.18 补丁集与预期不符）" >&2
-            exit 1
-        fi
-    done
-    echo "内核已升级到 6.18.68（补丁集：backport 167 / pending 210 / hack 73 / qualcommax 110）"
-}
-
-# ---------- 上游内核时钟补丁（2026-12-27）----------
-# 背景: 构建基线 VIKINGYFY/immortalwrt main 冻结于 f9b0ce7(2026-10-15)，活跃
-#   分支 owrt 删除了整套 NSS offload 不能切换（见 patches/upstream/README.md），
-#   故从 owrt 定点摘取两个 IPQ6018 时钟修复（详见 patches/kernel/README.md）:
-#     1) 0917-clk-qcom-ipq6018-essential-clocks.patch（commit 3868444c）:
-#        nss_crypto_pll_main / gcc_sleep_clk_src 标 CLK_IS_CRITICAL
-#        （gcc_xo_clk_src 一项 main 的 0917 已有，本补丁只补剩余两项）；
-#     2) 0147-01 + 0148（commit 635cf6af）: ipq6018 gcc 节点接入 ssphy_0 /
-#        pcie_phy 两个 PHY PIPE 时钟（设备实测两个 pipe mux 速率为 0 = orphan）。
-# 做法: 补丁随本仓库保存（编译期零联网，符合 B2），clone 后拷入
-#   $BUILD_DIR/target/linux/qualcommax/patches-6.18/；编号 0918/0919 与
-#   main 现有补丁不冲突，若上游日后撞名则硬失败（不静默覆盖上游文件）。
-# 移除条件: 构建基线切到已含对应修复且保留 NSS 的上游分支，或 main 恢复更新后
-#   由上游自带的同内容补丁取代。
-install_kernel_patches() {
-    local src="$BASE_PATH/patches/kernel"
-    local dst="$BUILD_DIR/target/linux/qualcommax/patches-6.18"
-    local n=0 f base
-
-    if [ ! -d "$src" ]; then
-        echo "错误: $src 不存在，内核补丁素材缺失；中止构建" >&2
-        exit 1
-    fi
-    if [ ! -d "$dst" ]; then
-        echo "错误: 目标补丁目录 $dst 不存在（上游改建目录结构/内核版本变了？）" >&2
-        exit 1
-    fi
-
-    for f in "$src"/09*.patch; do
-        [ -f "$f" ] || continue
-        base=$(basename "$f")
-        if [ -e "$dst/$base" ]; then
-            if cmp -s "$f" "$dst/$base"; then
-                echo "提示: $dst/$base 已含相同内容，跳过"
-                n=$((n + 1))
-                continue
-            fi
-            echo "错误: $dst/$base 已存在且内容不同（补丁编号冲突，需改号或核对上游）" >&2
-            exit 1
-        fi
-        install -Dm644 "$f" "$dst/$base"
-        echo "已注入内核补丁 $base"
-        n=$((n + 1))
-    done
-
-    if [ "$n" -ne 2 ]; then
-        echo "错误: 内核补丁注入数 $n != 2，patches/kernel 不完整" >&2
-        exit 1
-    fi
 }
 
 remove_tweaked_packages() {

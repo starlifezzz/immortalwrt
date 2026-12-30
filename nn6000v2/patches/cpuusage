@@ -43,21 +43,7 @@ else
     cpu_usage=0
 fi
 
-# 获取 NSS 硬件加速器利用率
-nss_util=""
-if [ -r "/sys/kernel/debug/qca-nss-drv/stats/cpu_load_ubi" ]; then
-    nss_util=$(awk '/Core 0:/{getline; getline; printf "%d", $2}' /sys/kernel/debug/qca-nss-drv/stats/cpu_load_ubi 2>/dev/null | sed 's/%//')
-fi
-
-# 获取 ECM 连接数
-ecm_count=""
-if [ -r "/sys/kernel/debug/ecm/ecm_db/connection_count_simple" ]; then
-    ecm_count=$(cat /sys/kernel/debug/ecm/ecm_db/connection_count_simple 2>/dev/null | tr -d '\n')
-fi
-
-# 构建输出字符串
+# 构建输出字符串（ppe-only 分支：无 NSS/ECM 统计）
 output="CPU: ${cpu_usage}%"
-[ -n "$nss_util" ] && output="$output NSS: ${nss_util}%"
-[ -n "$ecm_count" ] && output="$output ECM: ${ecm_count}"
 
 printf "%s" "$output"
