@@ -1,0 +1,102 @@
+#!/bin/sh /etc/rc.common
+######################################################################
+# vim: set ft=sh
+# fix_firewall_harden - 启动时检查并按需恢复防火墙安全加固
+#
+# 加固项（开机自动检查并恢复；原 999_harden_firewall 已移除，本脚本覆盖其全部场景）:
+#   1) firewall fullcone 关闭
+#   2) docker zone forward 收紧为 REJECT
+#   3) 删除 WAN 侧 linkease(8897) 放行规则
+#   4) dnsmasq 仅监听 lan
+#   5) dropbear 仅绑定 lan (Interface=lan)
+#   6) fw4 软件流表关闭 (flow_offloading/flow_offloading_hw=0, ECM/NSS 硬件卸载替代)
+#
+# 注意: UPnP 不在处理范围内（用户要求长期启用）。
+# rpcd 密码由用户通过 LuCI 自主管理，本脚本不操作 rpcd。
+######################################################################
+
+START=18
+
+PROG=fix_firewall_harden
+
+# 期望值表：<uci 路径> <期望值>
+# 仅当所属 section 存在时生效（避免凭空创建配置节），值不同才写入。
+# 删除类 / 列表类项无法用本表表达，见下方显式处理。
+UCI_EXPECT="
+firewall.@defaults[0].fullcone 0
+firewall.@defaults[0].flow_offloading 0
+firewall.@defaults[0].flow_offloading_hw 0
+dropbear.main.Interface lan
+"
+
+apply_expect() {
+    local path want sect cur
+    while read -r path want; do
+        [ -n "$path" ] || continue
+        sect="${path%.*}"
+        uci -q get "$sect" >/dev/null 2>&1 || continue
+        cur=$(uci -q get "$path")
+        [ "$cur" = "$want" ] && continue
+        uci set "$path=$want" || continue
+        CHANGED=1
+        logger -t "$PROG" "set $path: '${cur}' -> '$want'"
+    done <<EOF
+$UCI_EXPECT
+EOF
+}
+
+apply_hardening() {
+    CHANGED=0
+
+    # 1) 布尔/枚举开关（表驱动）: fullcone、fw4 软件流表、dropbear 绑定
+    apply_expect
+
+    # 2) docker zone forward 不得为 ACCEPT（用户若已设 DROP 等更严格值则不覆盖）
+    if [ "$(uci -q get firewall.docker.forward)" = "ACCEPT" ]; then
+        uci set firewall.docker.forward='REJECT'
+        CHANGED=1
+        logger -t "$PROG" "docker zone forward ACCEPT -> REJECT"
+    fi
+
+    # 3) 删除 WAN 侧 linkease(8897) 放行规则
+    if uci -q get firewall.linkease >/dev/null 2>&1; then
+        uci -q delete firewall.linkease
+        CHANGED=1
+        logger -t "$PROG" "removed WAN linkease(8897) rule"
+    fi
+
+    # 4) dnsmasq 必须限制在 lan
+    if ! uci -q get dhcp.@dnsmasq[0].interface 2>/dev/null | grep -qw lan; then
+        uci -q delete dhcp.@dnsmasq[0].interface 2>/dev/null
+        uci add_list dhcp.@dnsmasq[0].interface='lan'
+        CHANGED=1
+        logger -t "$PROG" "dnsmasq interface restricted to lan"
+    fi
+
+    [ "$CHANGED" = "0" ] && return 0
+
+    uci commit firewall 2>/dev/null
+    uci commit dhcp 2>/dev/null
+    uci commit dropbear 2>/dev/null
+
+    logger -t "$PROG" "hardening re-applied (changed=$CHANGED)"
+
+    # 仅当服务已运行（非开机早期）才动服务；开机早期由各自的 START=19 读取新配置
+    [ -e /var/run/fw4.state ] && /etc/init.d/firewall reload 2>/dev/null
+
+    if pgrep -x dnsmasq >/dev/null; then
+        /etc/init.d/dnsmasq restart 2>/dev/null
+    fi
+
+    if pgrep -x dropbear >/dev/null; then
+        (sleep 1; /etc/init.d/dropbear restart >/dev/null 2>&1) &
+    fi
+}
+
+start() {
+    apply_hardening
+}
+
+boot() {
+    apply_hardening
+}
