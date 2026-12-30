@@ -142,12 +142,30 @@ LEGACY_FILES="
 /www/luci-static/istore
 /www/luci-static/istorex
 /www/luci-static/quickstart
+/bin/is-opkg
+/etc/apk/repositories.d/compat.list
+/etc/init.d/tasks
+/usr/libexec/taskd
+/lib/apk/packages/taskd.list
+/lib/apk/packages/luci-lib-xterm.list
+/usr/lib/lua/luci/model/tasks.lua
+/usr/lib/lua/luci/i18n/lib-tasks.zh-cn.lmo
+/usr/lib/lua/luci/view/tasks
+/usr/lib/lua/luci/view/xterm
+/www/luci-static/resources/tasks
+/www/luci-static/resources/xterm
 /etc/uci-defaults/996_fix_luci_homepage
 /etc/uci-defaults/997_install_nginx_icons
 /etc/uci-defaults/998_set_nss_freq
 /etc/nginx/conf.d/quickstart_icons.location
 /etc/nginx/conf.d/quickstart_icons.locations
 "
+
+# 已从镜像移除且不再需要的 overlay 独有包（旧 overlay 的 db/world 若仍残留，
+# stale_scan 按包名直接剔除 —— 2026-12-31 设备实测：iStore 文件已 prune 后
+# luci-app-store/luci-lib-taskd/taskd 仍留在 db/world，因 F: 目录仍存在而未被
+# 幻影规则识别）。db 重建与 world 同步共用 stale_scan，口径一致。
+RETIRED_PKGS="luci-app-istorex luci-app-quickstart luci-app-store quickstart luci-i18n-quickstart-zh-cn taskd luci-lib-taskd luci-lib-xterm"
 
 # 落盘报告（补 logd 盲区，见文件头「时序」）:
 #   START=01 早于 log(START=12)，开机阶段 logger 无效 → 判定/动作写持久文件。
@@ -316,11 +334,14 @@ db_kernel_v() {
 #   F: 为空的元包不参与判定。任何不确定 → 不剔除。
 # 2026-10 设备实测最终集合一致性（所有普通依赖可解析、无冲突违反）= 0/0。
 stale_scan() {
-    awk '
+    awk -v retired="$RETIRED_PKGS" '
         BEGIN {
             RS = ""
             probe = (system("[ -e /etc ]") == 0) && \
                     (system("[ -e /etc/.phantom_probe_no_such ]") != 0)
+            nr = split(retired, rl, " ")
+            for (i = 1; i <= nr; i++)
+                if (rl[i] != "") ret[rl[i]] = 1
         }
         function pkg_of(b,   n, a, i) {
             n = split(b, a, "\n")
@@ -367,6 +388,9 @@ stale_scan() {
             }
         }
         END {
+            # 0) 已移除包（iStoreX/quickstart 全家桶；旧 overlay db 残留）
+            for (i = 1; i <= np; i++)
+                if (on[i] in ret) drop[on[i]] = 1
             # 1) kernel 依赖不匹配
             for (i = 1; i <= np; i++) {
                 nt = split(od[i], tok, " ")

@@ -59,8 +59,10 @@ apply() {
 
     # 校验 /proc/mounts，如尚未生效则立即 remount（每次开机执行；
     # /overlay 非 fstab 管理（preinit 挂载），只能靠本段 live remount）
+    # 注：新版镜像不含 mount-utils（mountpoint 来自该包，2026-12-31 实测缺失），
+    # 改用 /proc/mounts 判断挂载点，避免依赖被移除的包。
     for m in $EXT4_TARGETS; do
-        mountpoint -q "$m" 2>/dev/null || continue
+        grep -q " $m " /proc/mounts || continue
         grep " $m " /proc/mounts | grep -q "errors=remount-ro" && continue
         mount -o remount,errors=remount-ro "$m" 2>/dev/null && \
             logger -t "$PROG" "remounted $m with errors=remount-ro"
