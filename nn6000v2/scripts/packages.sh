@@ -109,9 +109,11 @@ install_openwrt_packages() {
     #   luci-app-easytier / luci-app-tailscale-community 分别由 clone_quickfile / clone_lucky /
     #   clone_easytier / clone_luci_tailscale 克隆上游钉版（PIN_* 变量，@2026-10-11）注入
     #   feeds/openwrt_packages；在 kenzok8 GitHub 上探到 404 属正常，勿据此删条目。
+    # 2026-12-30（test 分支方案1）：已移除 iStoreX 全家桶条目
+    #   taskd / luci-lib-xterm / luci-lib-taskd / luci-app-store /
+    #   quickstart / luci-app-quickstart / luci-app-istorex
+    #   （仅被它们依赖链使用，裁剪后省 rootfs ≈ 19.6 MiB）
     ./scripts/feeds install -p openwrt_packages -f \
-        taskd luci-lib-xterm luci-lib-taskd \
-        luci-app-store quickstart luci-app-quickstart luci-app-istorex \
         smartdns luci-app-smartdns luci-theme-argon \
         luci-app-quickfile \
         luci-app-lucky luci-app-easytier \

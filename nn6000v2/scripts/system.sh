@@ -17,14 +17,12 @@ fix_default_set() {
     install -Dm544 "$BASE_PATH/patches/992_network_config.sh" "$BUILD_DIR/package/base-files/files/etc/uci-defaults/992_network_config.sh"
     install -Dm544 "$BASE_PATH/patches/994_set_opkg_repos" "$BUILD_DIR/package/base-files/files/etc/uci-defaults/994_set_opkg_repos"
     # 996/997/998 已固化为构建期产物（2026-10-20）：
-    #   - wwan.js stub、quickstart_icons.locations 直接写入 rootfs（静态文件，
-    #     不再由首启脚本生成；/rom 中确认无同名文件，不会被包覆盖）
-    #     注意后缀必须是 .locations（复数）：/etc/config/nginx 的 include 是
-    #     conf.d/*.locations，单数文件通配不中、从未被加载（2026-10-20 设备实测）
+    #   - wwan.js stub 直接写入 rootfs（静态文件，不再由首启脚本生成）
     #   - uhttpd 自启禁用移入 system_tune（每次开机幂等，抗备份还原）
     #   - ppe-only 分支无 NSS，nss_tune / 998_set_nss_freq 均已移除（无 NSS 频率需调优）
+    # 2026-12-30（test 分支方案1）：quickstart_icons.locations 随 quickstart 一并移除
+    #   （nginx 配置 conf.d/*.locations 由 nginx-util/luci 提供，无需该文件）。
     install -Dm644 "$BASE_PATH/patches/wwan.js" "$BUILD_DIR/package/base-files/files/www/luci-static/resources/protocol/wwan.js"
-    install -Dm644 "$BASE_PATH/patches/quickstart_icons.locations" "$BUILD_DIR/package/base-files/files/etc/nginx/conf.d/quickstart_icons.locations"
     # 999_harden_firewall 已移除：与 fix_firewall_harden (init.d, START=18) 完全重复，
     # fix_firewall_harden 每次开机检查并恢复加固状态，已覆盖对抗备份还原场景。
     # LuCI 登录故障诊断脚本（刷机后 SSH 执行: luci_diag）
@@ -124,50 +122,15 @@ install_luci_rpcd_fix() {
     fi
 }
 
-# 修复 istorex 首页温度拿不到 / 系统信息 404 / 全部卡片「暂不可用」：
-#  1) luci-app-istorex 0.6.6 前端同时调用 /cgi-bin/luci/istore/ 与
-#     /cgi-bin/luci/linkease/api/，而 luci-app-quickstart 只注册前者；
-#  2) quickstart 的 AutocoreTemperature 依赖 /sbin/cpuinfo 输出含 "xx.x°C"，
-#     但 ImmortalWrt/VIKINGYFY 的 autocore 把温度分离在 /sbin/tempinfo，
-#     导致温度恒为 0（接口返回 {"result":{}}）。
-# 2026-12-14 实证（滚动 feed 把 quickstart 0.13.0 升到 0.18.0 后）：
-#   0.18.0 只监听 unix socket /var/run/quickstart/http.sock，不再开 TCP 3038；
-#   旧的整份替换 patch（抄自 2024-02 上游，nixio.connect("127.0.0.1",3038)）
-#   因此 connect 失败，/istore/* 与 /linkease/api/* 全部 500 →
-#   iStore 首页所有卡片「暂不可用」「暂时无法读取路由器配置」。
-#   改为：不覆盖上游 istore_backend.lua，只额外安装 linkease_bridge.lua 做
-#   REQUEST_URI 前缀改写；上游文件随 feed 升级即可。
-# 均写入 /rom；运行期由 fix_overlay_shadow 统一守护。
-# 移除条件: kenzok8 feed 的 luci-app-quickstart 原生提供 /linkease/api 路由，
-#           且其配套 autocore cpuinfo 输出自带温度后，可删除本函数与相关 patches。
-install_istorex_fixes() {
-    # 1. autocore cpuinfo：追加 CPU 温度（供 quickstart AutocoreTemperature 解析）
-    local cpuinfo="$BUILD_DIR/package/emortal/autocore/files/cpuinfo"
-    if [ -f "$cpuinfo" ] && [ -f "$BASE_PATH/patches/cpuinfo" ]; then
-        \cp -f "$BASE_PATH/patches/cpuinfo" "$cpuinfo"
-        echo "已替换 autocore cpuinfo（追加 CPU 温度，兼容 quickstart）"
-    fi
-
-    # 2. linkease/api 兼容层：不改上游 istore_backend.lua
-    local backend_file
-    backend_file="$(find "$BUILD_DIR/feeds" "$BUILD_DIR/package" \
-        -path "*luci-app-quickstart*" -name "istore_backend.lua" 2>/dev/null | head -1)"
-    if [ -n "$backend_file" ]; then
-        # 兼容层依赖上游两个事实，上游改造时立刻暴露而不是静默失效
-        if ! grep -q "function istore_backend" "$backend_file" ||
-           ! grep -q 'entry({"istore"}' "$backend_file"; then
-            echo "警告: luci-app-quickstart 的 istore_backend.lua 接口变化（缺 istore_backend() 或 {\"istore\"} 路由），linkease/api 兼容层可能失效" >&2
-        fi
-        install -Dm644 "$BASE_PATH/patches/linkease_bridge.lua" \
-            "$BUILD_DIR/package/base-files/files/usr/lib/lua/luci/controller/linkease_bridge.lua"
-        echo "已安装 linkease_bridge.lua（/linkease/api → /istore 前缀改写）"
-    else
-        echo "警告: 未找到 luci-app-quickstart 的 istore_backend.lua，跳过 linkease/api 兼容层" >&2
-    fi
-
-    # 3.（2026-10-20 P2）原 fix_istorex 运行期自愈脚本已删除：
-    #     /sbin/cpuinfo 与 linkease_bridge.lua 已登记到 fix_overlay_shadow 的
-    #     MANAGED_FILES，由统一的「rom 内容优先」机制保证不被旧副本遮蔽。
+# 安装 overlay 备份小脚本（2026-12-30 test 分支「方案1」）；
+# 替代原 iStoreX/quickstart 备份：iStore 全家桶已从 .config 移除（见
+# configs/link_nn6000v2_ppe.config），配置备份改用 LuCI 原生「备份/升级」
+# (luci-mod-system 随 luci 元包安装) + 本脚本（/usr/sbin/overlay-backup.sh
+# 归档 /overlay/upper 与 sysupgrade -b 配置档到数据盘）。
+install_overlay_backup() {
+    install -Dm755 "$BASE_PATH/patches/overlay-backup.sh" \
+        "$BUILD_DIR/package/base-files/files/usr/sbin/overlay-backup.sh"
+    echo "已安装 overlay-backup.sh（/usr/sbin/overlay-backup.sh）"
 }
 
 # 修复 NN6000 的 WPS/reset 按键失效（gpio-keys probe -EINVAL）:
@@ -261,15 +224,14 @@ install_emmc_health() {
     echo "已安装 emmc_health (START=96, mmcblk0 I/O 错误监测)"
 }
 
-# uwsgi 启动优先级改为 93（quickstart S92 之后）
-# 解决: uwsgi(S79) 构建 LuCI 路由缓存时 quickstart(S92) 尚未启动，
-#       缓存中注册 redirect_fallback(→ /admin/status) 的竞态问题。
+# uwsgi 启动优先级改为 93（原为 quickstart S92 之后；test 分支已移除 quickstart，
+# 保留 START=93 以免与其余 S9x 脚本（如 emmc_health S96）抢序）
 # 方案: 直接用 patches/uwsgi.init 覆盖上游文件，不依赖 sed 匹配。
 fix_uwsgi_start_priority() {
     local target_dir="$BUILD_DIR/feeds/packages/net/uwsgi/files"
     if [ -d "$target_dir" ] && [ -f "$BASE_PATH/patches/uwsgi.init" ]; then
         \cp -f "$BASE_PATH/patches/uwsgi.init" "$target_dir/uwsgi.init"
-        echo "已覆盖 uwsgi/files/uwsgi.init（START=93，quickstart 之后）"
+        echo "已覆盖 uwsgi/files/uwsgi.init（START=93）"
     else
         echo "警告: 未找到 uwsgi/files/ 目录或 patches/uwsgi.init，跳过"
     fi
@@ -605,10 +567,8 @@ set_nginx_default_config() {
         echo "错误: 未找到 $nginx_uci 或 patches/nginx.config，M2 监听收紧未进镜像" >&2
     fi
 
-    # quickstart_icons.locations 已改为构建期静态安装（见 fix_default_set）：
-    #   文件名后缀须为 .locations（复数），与 /etc/config/nginx 的
-    #   conf.d/*.locations 通配一致；旧 997 用的单数 .location 从不匹配、无效。
-    #   overlay 残留的旧单数文件由 fix_overlay_shadow 的 LEGACY_FILES 清理。
+    # 2026-12-30（test 分支方案1）：quickstart_icons.locations 已随 quickstart 移除；
+    #   旧文件/旧单数文件的 overlay 残留由 fix_overlay_shadow 的 LEGACY_FILES 清理。
 
     local nginx_template="$BUILD_DIR/feeds/packages/net/nginx-util/files/uci.conf.template"
     if [ -f "$nginx_template" ]; then

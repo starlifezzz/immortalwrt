@@ -13,25 +13,27 @@
 # cat -A / pgrep -c / ps -o / ps -a / stat / od），本脚本已规避这些坑。
 #
 # 路径与判据可用环境变量覆盖（自测 / 失败路径演示用）:
-#   APK_DB APK_WORLD APK_CACHE ECM_DB FOS ROM EMMC_CNT
-#   PSTORE NSS_DIAG HWCLK DATA_MNT DATA_DEV DMESG_CMD
+#   APK_DB APK_WORLD APK_CACHE PPE_OFFLOAD PPE_DRV_DIR FOS ROM EMMC_CNT
+#   PSTORE HWCLK DATA_MNT DATA_DEV DMESG_CMD
 #   OVL_WARN(85) OVL_FAIL(95) IDX_MAX_AGE(30)
 #   EXPECT_REV EXPECT_FILE EXPECT_SHA256
 #   IRQ_FILE(/proc/interrupts) STAT_FILE(/proc/stat) IRQ_SECS(1)   # H2b 中断倾斜
 #   e.g. APK_WORLD=/etc/hostname sh healthcheck.sh   # 人为制造 db!=world → 必须 FAIL 且 rc=1
 #        DMESG_CMD='echo EXT4-fs (sda1): recovery complete' sh healthcheck.sh  # 伪造非正常关机签名
 #        IRQ_FILE=/tmp/fake_irq STAT_FILE=/tmp/fake_stat sh healthcheck.sh   # H2b 失败路径演示
+#        PPE_OFFLOAD=/etc/hostname sh healthcheck.sh   # H2 失败路径演示（缺 PPE 计数 → FAIL）
 ######################################################################
 
 APK_DB=${APK_DB:-/lib/apk/db/installed}
 APK_WORLD=${APK_WORLD:-/etc/apk/world}
 APK_CACHE=${APK_CACHE:-/var/cache/apk}
-ECM_DB=${ECM_DB:-/sys/kernel/debug/ecm/ecm_db}
+# PPE-only 固件（上游 qca_edma + qca_ppe，无 NSS/ECM）
+PPE_OFFLOAD=${PPE_OFFLOAD:-/sys/kernel/debug/3a000000.ppe/offload}
+PPE_DRV_DIR=${PPE_DRV_DIR:-/sys/bus/platform/drivers}
 FOS=${FOS:-/etc/init.d/fix_overlay_shadow}
 ROM=${ROM:-/rom}
 EMMC_CNT=${EMMC_CNT:-/etc/emmc_health.count}
 PSTORE=${PSTORE:-/sys/fs/pstore}
-NSS_DIAG=${NSS_DIAG:-/usr/bin/nss_diag.sh}
 HWCLK=${HWCLK:-/sys/kernel/debug/clk/clk_summary}
 DATA_MNT=${DATA_MNT:-/mnt/data_sda2}
 DATA_DEV=${DATA_DEV:-/dev/sda2}
@@ -146,55 +148,63 @@ if [ -r "$APK_WORLD" ]; then
     info "world 中 '><' pin 令牌行数: $(grep -c '><' "$APK_WORLD" 2>/dev/null)（合法语法）"
 fi
 
-echo "===== H2 NSS/ECM offload ====="
+echo "===== H2 PPE offload（上游 qca_ppe + qca_edma） ====="
+# PPE/EDMA 驱动为 built-in（不在 lsmod），用 platform driver 目录判存在
+for d in qca-ppe qca-edma; do
+    if [ -d "$PPE_DRV_DIR/$d" ]; then ok "驱动 $PPE_DRV_DIR/$d 存在"; else bad "缺少驱动目录 $PPE_DRV_DIR/$d"; fi
+done
+# PPE-only 固件不应加载任何 NSS/ECM 模块
 for m in qca_nss_drv qca_nss_dp qca_ssdk ecm; do
-    if lsmod | grep -qE "^${m}[[:space:]]"; then ok "模块 $m 已加载"; else bad "模块 $m 缺失"; fi
-done
-for n in connection_count node_count host_count iface_count; do
-    v=$(cat "$ECM_DB/$n" 2>/dev/null)
-    case "$v" in
-        ''|*[!0-9]*)
-            warn "ecm/$n 不可读（值 '$v'）" ;;
-        0)
-            if [ "$n" = connection_count ]; then
-                warn "ecm/connection_count = 0（单次采样；持续为 0 = offload 失效）"
-            else
-                info "ecm/$n = 0"
-            fi ;;
-        *)
-            ok "ecm/$n = $v" ;;
-    esac
-done
-if [ -x "$NSS_DIAG" ]; then
-    nd_out=$($NSS_DIAG 2>&1)
-    nd_rc=$?
-    if [ "$nd_rc" -eq 0 ]; then
-        ok "nss_diag.sh rc=0"
+    if lsmod | grep -qE "^${m}[[:space:]]"; then
+        warn "NSS 模块 $m 意外存在（PPE-only 固件预期无）"
     else
-        bad "nss_diag.sh rc=$nd_rc"
+        ok "无 NSS 模块 $m（预期）"
     fi
-    # 只展示头部摘要（MODEL/KERNEL/NSS FW/CPU GOV…），跳过冗长的 PKGS/INTERFACE 列表
-    printf '%s\n' "$nd_out" | awk '/^=+$/{c++; if (c==3) {print; exit}} {print}' | sed 's/^/  [info] /'
-    info "（nss_diag.sh 的 NSS PKGS / INTERFACE 明细已省略，需要时单独执行）"
+done
+# PPE offload 计数（debugfs 每行 "key value"）
+if [ -r "$PPE_OFFLOAD" ]; then
+    for k in offloaded live_entries xmit_drop table_full hardware_op_failed; do
+        v=$(awk -v k="$k" '$1==k{print $2; exit}' "$PPE_OFFLOAD" 2>/dev/null)
+        case "$v" in
+            ''|*[!0-9]*)
+                warn "ppe/$k 不可读（值 '$v'）" ;;
+            0)
+                if [ "$k" = offloaded ] || [ "$k" = live_entries ]; then
+                    warn "ppe/$k = 0（单次采样；持续为 0 = offload 失效）"
+                else
+                    ok "ppe/$k = 0"
+                fi ;;
+            *)
+                ok "ppe/$k = $v" ;;
+        esac
+    done
 else
-    warn "$NSS_DIAG 不存在或不可执行"
+    bad "$PPE_OFFLOAD 不可读（PPE debugfs 缺失）"
+fi
+# nft flowtable 必须带 flags offload（NAT 加速入口）
+if command -v nft >/dev/null 2>&1; then
+    if nft list table inet fw4 2>/dev/null | grep -A6 'flowtable ' | grep -q 'flags offload'; then
+        ok "nft flowtable flags offload 已启用"
+    else
+        bad "未在 inet fw4 找到 flowtable flags offload（检查 firewall flow_offloading_hw）"
+    fi
+else
+    warn "nft 命令不可用，无法检查 flowtable offload"
 fi
 
-echo "===== H2b NSS 中断倾斜 ====="
-# O1 (2026-12-16): nss_queue* 中断是否全压在单核、且该核是否真在烧软中断。
-# 判据 = 「单核占 nss_queue 增量 >=90%」且「该核 softirq 占其 CPU 时间 >=30%」且
+echo "===== H2b EDMA 中断倾斜 ====="
+# 适配 PPE-only：原 nss_queue* 中断改为 edma_txcmpl*/edma_rxdesc*（数据面中断）。
+# 判据 = 「单核占 edma 数据面中断增量 >=90%」且「该核 softirq 占其 CPU 时间 >=30%」且
 #        「采样窗内该核中断增量 >=500」——三条同时成立才 WARN，避免空闲时误报。
-# 背景: 本机实测（6 路并发下载，20s 约 733MB）nss_queue0 占全部 nss_queue
-#       中断的 91%（21,181/23,279）且全落 CPU0（脚本写掩码 f，多核掩码未分流）；
-#       同期 CPU0 softirq 9%、idle 91%，未饱和 → 单看倾斜不等于瓶颈，
-#       只有"倾斜 + softirq 高"同时成立才告警。
+# 注: 本机 smp_affinity 的 nss_queue 行在 PPE-only 为不匹配空操作；EDMA 中断由
+#     驱动默认每队列一核（txcmpl0/1/2/3 → CPU0/1/2/3），正常时不应倾斜。
 IRQ_FILE=${IRQ_FILE:-/proc/interrupts}
 STAT_FILE=${STAT_FILE:-/proc/stat}
 IRQ_SECS=${IRQ_SECS:-1}
 
 irq_snap() {
     awk '
-        $NF ~ /^nss_queue/ {
+        $NF ~ /^edma_(txcmpl|rxdesc)/ {
             c = 0
             for (i = 2; i <= NF; i++) {
                 if ($i ~ /^[0-9]+$/) { c++; s[c] += $i } else break
@@ -219,7 +229,7 @@ else
     sleep "$IRQ_SECS"
     irq2=$(irq_snap "$IRQ_FILE"); st2=$(stat_snap "$STAT_FILE")
     if [ -z "$irq1" ]; then
-        warn "无 nss_queue 中断（NSS 驱动未加载？）"
+        warn "无 edma_txcmpl/edma_rxdesc 中断（EDMA 未工作？）"
     else
         res=$(awk -v a="$irq1" -v b="$irq2" -v s1="$st1" -v s2="$st2" '
             BEGIN {
@@ -244,12 +254,12 @@ else
         set -- $res
         itot=$1; imax=$2; icpu=$3; isoft=$4
         if [ "${itot:-0}" -eq 0 ]; then
-            info "采样 ${IRQ_SECS}s 内无 nss_queue 中断（无流量），跳过倾斜判定"
+            info "采样 ${IRQ_SECS}s 内无 edma 数据面中断（无流量），跳过倾斜判定"
         else
             ishare=$((imax * 100 / itot))
-            info "nss_queue 增量 ${itot}，最热 CPU${icpu} ${imax}（${ishare}%），该核 softirq ${isoft}%"
+            info "edma 数据面中断增量 ${itot}，最热 CPU${icpu} ${imax}（${ishare}%），该核 softirq ${isoft}%"
             if [ "$ishare" -ge 90 ] && [ "$isoft" -ge 30 ] && [ "$imax" -ge 500 ]; then
-                warn "中断倾斜+软中断高: CPU${icpu} 承担 ${ishare}% nss_queue 中断且 softirq ${isoft}%（考虑调整 smp_affinity 或分流）"
+                warn "中断倾斜+软中断高: CPU${icpu} 承担 ${ishare}% edma 中断且 softirq ${isoft}%（考虑调整 smp_affinity 或分流）"
             else
                 ok "中断倾斜未构成瓶颈（${ishare}% / softirq ${isoft}%）"
             fi
@@ -381,48 +391,22 @@ if [ -n "$EXPECT_SHA256" ]; then
     fi
 fi
 
-echo "===== H6 温度/频率 ====="
+echo "===== H6 温度/CPU ====="
 if command -v tempinfo >/dev/null 2>&1; then
     printf '%s\n' "$(tempinfo 2>/dev/null)" | sed 's/^/  [info] /'
 else
     info "tempinfo 不存在"
 fi
-
-lvl=$(uci -q get nss_freq.settings.level 2>/dev/null)
-cf=$(cat /proc/sys/dev/nss/clock/current_freq 2>/dev/null)
-as=$(cat /proc/sys/dev/nss/clock/auto_scale 2>/dev/null)
-info "uci nss_freq.settings.level = ${lvl:-未知}  current_freq=${cf:-?} Hz  auto_scale=${as:-?}"
-
-case "$lvl" in
-    '') warn "uci nss_freq.settings.level 不可读" ;;
-    high) ok "NSS 档位 level=high" ;;
-    *) warn "NSS 档位 level=$lvl（H6 失败信号：期望 high）" ;;
-esac
-
-cf_exp=""
-case "$lvl" in
-    high) cf_exp=1497600000 ;;
-    mid)  cf_exp=748800000 ;;
-    low)  cf_exp=187200000 ;;
-esac
-if [ -n "$cf_exp" ] && [ -n "$cf" ] && [ "$cf" != "$cf_exp" ]; then
-    warn "current_freq=$cf 与 level=$lvl 期望 $cf_exp 不一致（档位漂移）"
-fi
-
-# 硬件时钟才是真值：sysctl current_freq 只是驱动变量
-hw=$(grep -E 'gcc_ubi0_core_clk' "$HWCLK" 2>/dev/null | awk '{print $5; exit}')
-if [ -z "$hw" ]; then
-    info "硬件时钟不可读（$HWCLK），无法交叉验证"
-elif [ -n "$cf" ] && [ "$cf" -gt 0 ] 2>/dev/null; then
-    d=$((hw - cf))
-    [ "$d" -lt 0 ] && d=$((0 - d))
-    if [ $((d * 100)) -gt "$cf" ]; then
-        warn "硬件时钟 ${hw}Hz 与 current_freq ${cf}Hz 偏差 >1%"
-    else
-        ok "硬件时钟 ${hw}Hz 与 current_freq 一致（差 ${d}Hz）"
-    fi
-fi
+# PPE-only 固件无 NSS（nss_freq / NSS clock sysctl 均不存在，见 2026-12-30 改动），
+# 仅核对 CPU 调频 governor 与硬件时钟可读性（参考信息，不设固化温度阈值）。
+info "PPE-only 固件：无 NSS 频率档（nss_freq 判定不适用）"
 info "CPU governor = $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null)"
+hw=$(grep -E 'gcc_ubi0_core_clk' "$HWCLK" 2>/dev/null | awk '{print $5; exit}')
+if [ -n "$hw" ]; then
+    info "gcc_ubi0_core_clk = ${hw}Hz"
+else
+    info "硬件时钟不可读（$HWCLK）"
+fi
 
 echo "===== 汇总 ====="
 echo "  FAIL=$FAIL  WARN=$WARN"

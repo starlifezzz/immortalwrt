@@ -1,9 +1,9 @@
 #!/bin/sh
 # 获取CPU温度
 # 2026-11-06 修正: 原实现硬编码 thermal_zone0，但 zone 编号与传感器对应关系随板子变化。
-# 本机实测 zone0 = nss-top-thermal（41.5°C），真正的 CPU 在 zone4 = cpu-thermal（43.1°C）
-# → tempinfo 长期把 NSS 温度当 CPU 报，且与 patches/cpuinfo（按 *cpu* 匹配）自相矛盾。
-# 改为与 cpuinfo 同一口径：遍历 thermal_zone*，按 type 含 cpu 选取。
+# 旧固件实测 zone0 = nss-top-thermal，真正的 CPU 在 zone4 = cpu-thermal
+# → tempinfo 长期把非 CPU 温度当 CPU 报。改为遍历 thermal_zone*，按 type 含 cpu 选取。
+# （2026-12-30 test 分支方案1：autocore cpuinfo 补丁随 iStoreX 移除，已删 patches/cpuinfo）
 cpu_temp=""
 for _z in /sys/class/thermal/thermal_zone*; do
     [ -r "$_z/type" ] || continue

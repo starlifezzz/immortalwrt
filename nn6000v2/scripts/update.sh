@@ -61,7 +61,9 @@ main() {
     update_default_lan_addr
     update_affinity_script
     install_luci_rpcd_fix
-    install_istorex_fixes
+    # 2026-12-30 方案1：移除 install_istorex_fixes（iStoreX/quickstart 全家桶已裁掉），
+    # 改为安装 overlay 备份小脚本
+    install_overlay_backup
     # 2026-12-28 切 immortalwrt master 后以下三项不再需要（master 已含）:
     #   openssl 3.5.10 / dropbear 2026.95 / dnsmasq 安全补丁（上游已在主仓库）
     #   内核已为 6.18.68（ppe-only 分支已删除旧 patches/kernel 素材及升级/补丁函数）

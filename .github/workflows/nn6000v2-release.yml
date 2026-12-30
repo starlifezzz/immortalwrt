@@ -3,7 +3,7 @@ name: NN6000v2_Release
 on:
   push:
     branches:
-      - ppe-only
+      - test
   workflow_dispatch:
     inputs:
       pppoe_username:
@@ -22,7 +22,8 @@ on:
 env:
   DEVICE_MODEL: link_nn6000v2_ppe
   REPO_URL: https://github.com/${{ github.repository }}.git
-  REPO_BRANCH: ppe-only
+  # 测试分支（原 ppe-only 分支已删，方案1 在 test 分支验证；合并 master 后改回 master）
+  REPO_BRANCH: test
   BUILD_DIR: imm-ppe
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -271,7 +272,8 @@ jobs:
             echo "- 账户：root"
             echo "- 密码：无"
             echo "- no_wifi 后缀的版本未包含 WIFI 驱动程序"
-            echo "- ppe-only 实验分支：仅使用上游 qca_edma/qca_ppe（无 NSS/ECM 栈）"
+            echo "- test 分支（方案1）：PPE-only（上游 qca_edma/qca_ppe，无 NSS/ECM 栈）"
+            echo "- 已移除 iStoreX/quickstart/store 全家桶，保留 argon 主题；备份用 LuCI 原生备份/升级 或 /usr/sbin/overlay-backup.sh"
           } > release_body.txt
 
       - name: Release Firmware

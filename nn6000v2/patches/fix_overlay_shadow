@@ -66,12 +66,10 @@ PROG=fix_overlay_shadow
 
 # 固件托管文件白名单（均由本仓库 scripts/system.sh、build.sh 安装进镜像；
 # 运行期不应修改 —— 修改应提交仓库而非改设备）
-# 注: /usr/lib/lua/luci/controller/istore_backend.lua 自 2026-12-14 起
-#     不再由本仓库覆盖（/linkease/api 改由 linkease_bridge.lua 承接），
-#     保留在白名单只为清掉旧固件留在 overlay 的旧补丁副本（TCP:3038 版，
-#     quickstart 0.18.0 起 connect 必失败 → iStore 全部接口 500）。
+# 2026-12-30（test 分支方案1）: iStoreX/quickstart 全家桶、NSS 相关托管项已
+#   改为 LEGACY_FILES，清理旧固件留在 overlay 的副本/白化；
+#   新增 /usr/sbin/overlay-backup.sh（install_overlay_backup 安装）。
 MANAGED_FILES="
-/etc/init.d/nss_tune
 /etc/init.d/fix_firewall_harden
 /etc/init.d/system_tune
 /etc/init.d/fix_luci_rpcd
@@ -79,11 +77,8 @@ MANAGED_FILES="
 /etc/init.d/fix_overlay_shadow
 /etc/init.d/emmc_health
 /usr/bin/luci_diag
-/usr/bin/nss_diag.sh
+/usr/sbin/overlay-backup.sh
 /sbin/cpuusage
-/sbin/cpuinfo
-/usr/lib/lua/luci/controller/istore_backend.lua
-/usr/lib/lua/luci/controller/linkease_bridge.lua
 /usr/share/rpcd/ucode/luci
 /usr/share/ucode/luci/sys.uc
 /usr/share/ucode/luci/version.uc
@@ -95,7 +90,6 @@ MANAGED_FILES="
 /usr/share/ucode/luci/template/themes/argon/header_login.ut
 /usr/share/ucode/luci/template/themes/argon/footer_login.ut
 /etc/sysctl.d/zz-custom.conf
-/etc/nginx/conf.d/quickstart_icons.locations
 /www/luci-static/resources/protocol/wwan.js
 /etc/uci-defaults/990_set_argon_primary
 /etc/uci-defaults/991_custom_settings
@@ -103,16 +97,56 @@ MANAGED_FILES="
 /etc/uci-defaults/994_set_opkg_repos
 "
 
-# 已从镜像移除的旧文件（2026-10-20 P1/P2 固化）：
+# 已从镜像移除的旧文件（2026-10-20 P1/P2 固化；2026-12-30 补 NSS / iStoreX 全家桶项）：
 # overlay 若还残留副本或白化，开机清掉 —— 否则备份还原带回的旧脚本
 # 会继续执行旧逻辑（旧 fix_luci_ucode 用 cp 覆盖，与新 rom 内容打架）。
+# iStore 相关项来自 2026-12-30 设备 /overlay/upper 实测（旧固件残留）；
+# 目录项由 prune_legacy 递归删除。
 LEGACY_FILES="
 /etc/init.d/fix_luci_ucode
 /etc/init.d/fix_istorex
+/etc/init.d/istore
+/etc/init.d/nss_tune
+/usr/bin/nss_diag.sh
+/usr/bin/nss_diag
+/usr/lib/lua/luci/controller/istore_backend.lua
+/usr/lib/lua/luci/controller/linkease_bridge.lua
+/usr/lib/lua/luci/controller/quickstart.lua
+/usr/lib/lua/luci/controller/istorex.lua
+/usr/lib/lua/luci/controller/store.lua
+/usr/lib/lua/luci/controller/tasks-lib.lua
+/usr/lib/lua/luci/view/store
+/usr/lib/lua/luci/i18n/iStore.zh-cn.lmo
+/usr/lib/lua/luci/i18n/iStore.zh-tw.lmo
+/etc/quickstart
+/etc/config/istore
+/etc/config/istorex
+/etc/config/quickstart
+/etc/config/quickstart-access.nft
+/etc/.app_store.version
+/etc/.app_store.id
+/etc/apk/keys/istore.pem
+/etc/uci-defaults/luci-i18n-quickstart-zh-cn
+/etc/uci-defaults/09-quickstart
+/etc/uci-defaults/50_luci-quickstart
+/etc/uci-defaults/50_luci-istorex
+/etc/uci-defaults/luci-app-store
+/lib/upgrade/keep.d/luci-app-store
+/lib/apk/packages/luci-app-store.conffiles
+/lib/apk/packages/luci-app-store.conffiles_static
+/lib/apk/packages/luci-app-store.list
+/lib/apk/packages/luci-lib-taskd.list
+/usr/libexec/istore
+/usr/share/istore
+/usr/share/rpcd/acl.d/luci-app-store.json
+/www/luci-static/istore
+/www/luci-static/istorex
+/www/luci-static/quickstart
 /etc/uci-defaults/996_fix_luci_homepage
 /etc/uci-defaults/997_install_nginx_icons
 /etc/uci-defaults/998_set_nss_freq
 /etc/nginx/conf.d/quickstart_icons.location
+/etc/nginx/conf.d/quickstart_icons.locations
 "
 
 # 落盘报告（补 logd 盲区，见文件头「时序」）:
@@ -197,7 +231,11 @@ prune_legacy() {
         if [ -n "$DRYRUN" ]; then
             log "DRYRUN: would prune legacy overlay entry: $f"
         else
-            rm -f "$upper"
+            if [ -d "$upper" ] && [ ! -L "$upper" ]; then
+                rm -rf "$upper"
+            else
+                rm -f "$upper"
+            fi
             log "pruned legacy overlay entry: $f"
         fi
     done
