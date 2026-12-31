@@ -1,0 +1,61 @@
+--- a/block.c
++++ b/block.c
+@@ -22,6 +22,7 @@
+ #include <dirent.h>
+ #include <stdarg.h>
+ #include <string.h>
++#include <stdlib.h>
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <limits.h>
+@@ -2148,6 +2149,32 @@
+ 	return err;
+ }
+ 
++/*
++ * First boot after a sysupgrade: rootfs_data was just reformatted and its
++ * extroot config (/etc/config/fstab) is only present in the pending config
++ * backup at /tmp/sysupgrade.tar. Import it and retry, so extroot works
++ * without any baked-in fstab and without an extra reboot.
++ */
++static int extroot_import_fstab(const char *cfg)
++{
++	char fstab[64];
++	char cmd[384];
++
++	snprintf(fstab, sizeof(fstab), "%s/etc/config/fstab", cfg);
++	if (!access(fstab, R_OK) || access("/tmp/sysupgrade.tar", R_OK))
++		return -1;
++
++	snprintf(cmd, sizeof(cmd),
++	         "tar -xf /tmp/sysupgrade.tar -O etc/config/fstab > /tmp/.extroot-fstab 2>/dev/null && "
++	         "[ -s /tmp/.extroot-fstab ] && mkdir -p %s/etc/config && "
++	         "cp /tmp/.extroot-fstab %s && rm -f /tmp/.extroot-fstab",
++	         cfg, fstab);
++	if (system(cmd))
++		return -1;
++
++	return access(fstab, R_OK);
++}
++
+ /**
+  * Look for extroot config and mount it if present
+  *
+@@ -2245,6 +2272,8 @@
+ 				mkdir_p(cfg, 0755);
+ 				if (!mount(data->blk, cfg, "ext4", MS_NOATIME, NULL)) {
+ 					err = mount_extroot(cfg);
++					if (err < 0 && !extroot_import_fstab(cfg))
++						err = mount_extroot(cfg);
+ 					umount2(cfg, MNT_DETACH);
+ 				}
+ 				if (err < 0)
+@@ -2260,6 +2289,8 @@
+ 				mkdir_p(cfg, 0755);
+ 				if (!mount(data->blk, cfg, "f2fs", MS_NOATIME, NULL)) {
+ 					err = mount_extroot(cfg);
++					if (err < 0 && !extroot_import_fstab(cfg))
++						err = mount_extroot(cfg);
+ 					umount2(cfg, MNT_DETACH);
+ 				}
+ 				if (err < 0)
