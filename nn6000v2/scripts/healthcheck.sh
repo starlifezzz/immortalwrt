@@ -14,7 +14,7 @@
 #
 # 路径与判据可用环境变量覆盖（自测 / 失败路径演示用）:
 #   APK_DB APK_WORLD APK_CACHE PPE_OFFLOAD PPE_DRV_DIR FOS ROM EMMC_CNT
-#   PSTORE HWCLK DATA_MNT DATA_DEV DMESG_CMD
+#   PSTORE HWCLK DATA_MNT DATA_DEV DMESG_CMD AUDIT_CMD X_MAX
 #   OVL_WARN(85) OVL_FAIL(95) IDX_MAX_AGE(30)
 #   EXPECT_REV EXPECT_FILE EXPECT_SHA256
 #   IRQ_FILE(/proc/interrupts) STAT_FILE(/proc/stat) IRQ_SECS(1)   # H2b 中断倾斜
@@ -22,11 +22,14 @@
 #        DMESG_CMD='echo EXT4-fs (sda1): recovery complete' sh healthcheck.sh  # 伪造非正常关机签名
 #        IRQ_FILE=/tmp/fake_irq STAT_FILE=/tmp/fake_stat sh healthcheck.sh   # H2b 失败路径演示
 #        PPE_OFFLOAD=/etc/hostname sh healthcheck.sh   # H2 失败路径演示（缺 PPE 计数 → FAIL）
+#        AUDIT_CMD="printf 'X usr/lib/foo\n'" sh healthcheck.sh  # H1b 失败路径演示
 ######################################################################
 
 APK_DB=${APK_DB:-/lib/apk/db/installed}
 APK_WORLD=${APK_WORLD:-/etc/apk/world}
 APK_CACHE=${APK_CACHE:-/var/cache/apk}
+AUDIT_CMD=${AUDIT_CMD:-"apk audit --system"}
+X_MAX=${X_MAX:-0}
 # PPE-only 固件（上游 qca_edma + qca_ppe，无 NSS/ECM）
 PPE_OFFLOAD=${PPE_OFFLOAD:-/sys/kernel/debug/3a000000.ppe/offload}
 PPE_DRV_DIR=${PPE_DRV_DIR:-/sys/bus/platform/drivers}
@@ -146,6 +149,33 @@ if [ -r "$APK_WORLD" ]; then
         bad "world 存在非法/重复令牌: $(echo "$wtok" | tr '\n' ' ')"
     fi
     info "world 中 '><' pin 令牌行数: $(grep -c '><' "$APK_WORLD" 2>/dev/null)（合法语法）"
+fi
+
+# H1b: db 登记文件缺失（apk audit --system 的 'X' 行）
+#   2027-01-01 设备实测: db==world 与 apk fix --simulate rc=0 全过，但该命令报
+#   360 条 X（533 条 db 登记路径不存在）→ H1 旧判据对「文件缺失」是假绿灯。
+#   注意: 检出缺失时该命令仍返回 rc=0，只能数 'X ' 行；/etc/uci-defaults/ 下的
+#   X 属首启脚本已消费的正常残留，不计；/etc/localtime（符号链接，目标
+#   /tmp/localtime 本镜像不生成）与 /rom/note（base-files 收录项，本镜像无此
+#   文件）为已知良性，亦不计；/usr/share/openclash/ui/zashboard/ 下为
+#   OpenClash 面板自更新替换的资产（db 记旧哈希名，文件为新哈希名，UI 正常），
+#   亦不计。
+if ! command -v apk >/dev/null 2>&1; then
+    bad "apk 不可用，无法执行 H1b"
+else
+    x_out=$($AUDIT_CMD 2>/dev/null); x_rc=$?
+    if [ "$x_rc" -ne 0 ]; then
+        bad "apk audit 执行失败 rc=$x_rc（fail-safe 按失败处理）"
+    else
+        x_n=$(printf '%s\n' "$x_out" | awk '/^X / && $0 !~ /etc\/uci-defaults\// && $0 !~ /^X etc\/localtime$/ && $0 !~ /^X rom\/note$/ && $0 !~ /^X usr\/share\/openclash\/ui\/zashboard\// {c++} END{print c+0}')
+        if [ "$x_n" -eq 0 ]; then
+            ok "apk audit --system 无缺失文件（已排除 uci-defaults / localtime / rom/note / openclash 面板资产）"
+        elif [ "$x_n" -le "$X_MAX" ]; then
+            ok "apk audit 缺失 $x_n（<= X_MAX=$X_MAX）"
+        else
+            bad "apk audit 检出 $x_n 条 db 登记文件缺失（>X_MAX=$X_MAX；查: apk audit --system | grep '^X '）"
+        fi
+    fi
 fi
 
 echo "===== H2 PPE offload（上游 qca_ppe + qca_edma） ====="

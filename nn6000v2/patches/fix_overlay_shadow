@@ -313,7 +313,7 @@ db_kernel_v() {
 }
 
 # 死记录扫描。参数: <rom_db> <upper_db>
-# 输出: 首行 "<overlay独有数> <剔除总数> <幻影数> <路径冲突数> <探针ok>"，
+# 输出: 首行 "<overlay独有数> <剔除总数> <幻影数> <路径冲突数> <探针ok> <文件级幻影数>"，
 #       其后每行一个被剔除包名。
 # 死记录 = overlay 独有包中 D:kernel= 与 rom kernel V: 不匹配者，
 # 以及依赖死记录的 overlay 独有包（依赖闭包，迭代至不动点）。
@@ -332,6 +332,13 @@ db_kernel_v() {
 #   fail-safe: BEGIN 双向探针（/etc 必在 + 已知必缺路径必不在）任一不符 →
 #   整段幻影判定禁用（退回纯 stale 规则）；路径含 $ ` " \ 保守视为存在不剔除；
 #   F: 为空的元包不参与判定。任何不确定 → 不剔除。
+# 文件级幻影（2027-01-01 新增）: overlay 独有包按完整文件路径（F:+R: 拼接，
+#   跳过 /etc/uci-defaults/ —— 首启消费后本就会删）判定，缺失数 >= 总数一半
+#   即判旧镜像遗留。1.5 的目录级判据抓不到它们（F: 多为 /etc/init.d 等共享
+#   目录恒存在）。实证（2026-12-31 设备 r0-057009d）: overlay 独有 102 包里
+#   78 个文件全缺、4 个只剩 conffile（smartdns 10/11、pbr 9/10、smartd 5/6、
+#   libavahi-dbus-support 5/6）→ apk audit --system 报 360 条 X；而真实运行期
+#   装的 openclash(9/346 缺)、nlbwmon 等缺失率低，保留。fail-safe 同 1.5。
 # 2026-10 设备实测最终集合一致性（所有普通依赖可解析、无冲突违反）= 0/0。
 stale_scan() {
     awk -v retired="$RETIRED_PKGS" '
@@ -416,6 +423,65 @@ stale_scan() {
                     if (all) { drop[on[i]] = 1; ph++ }
                 }
             }
+            # 1.55) 文件级幻影（2027-01-01 新增）: 按完整文件路径判定，见文件头
+            #   「文件级幻影」说明。跳过 /etc/uci-defaults/（首启消费后必删）；
+            #   缺失数 >= 总数一半 → 旧镜像遗留。
+            #   实现: 先收集全部候选路径到临时文件，用一次 sh 批量判存在
+            #   （逐文件 system("[ -e ]") 实测 642 次 fork 约 +4s 开机时间，
+            #   批量后一次 shell 内建 [ -e ]，无 fork）。
+            gh = 0
+            if (probe) {
+                gpfile = "/tmp/.fix_overlay_shadow.gp"
+                gpfile2 = gpfile ".miss"
+                printf "" > gpfile
+                close(gpfile)
+                for (i = 1; i <= np; i++) {
+                    if (on[i] in drop) continue
+                    k = split(pu[i], ga, "\n")
+                    for (j = 1; j <= k; j++) {
+                        gp = ga[j]
+                        if (gp == "") continue
+                        gsub(/^\/+/, "", gp)
+                        if (gp ~ /^etc\/uci-defaults\//) continue
+                        # 含 shell 特殊字符/空格的路径保守视为存在（防误判误删）
+                        if (gp ~ /[$`"\\ ]/) continue
+                        if (!(gp in gpl)) { gpl[gp] = 1; print gp > gpfile }
+                    }
+                }
+                close(gpfile)
+                system("while IFS= read -r p; do [ -e \"/$p\" ] || echo \"$p\"; done < " gpfile " > " gpfile2)
+                blob = ""
+                while ((getline line < gpfile2) > 0) blob = blob line "\n"
+                close(gpfile2)
+                k2 = split(blob, gma, "\n")
+                for (j = 1; j <= k2; j++)
+                    if (gma[j] != "") gmiss[gma[j]] = 1
+                system("rm -f " gpfile " " gpfile2)
+                for (i = 1; i <= np; i++) {
+                    if (on[i] in drop) continue
+                    k = split(pu[i], ga, "\n")
+                    gt = 0
+                    for (j = 1; j <= k; j++) {
+                        gp = ga[j]
+                        if (gp == "") continue
+                        gsub(/^\/+/, "", gp)
+                        if (gp ~ /^etc\/uci-defaults\//) continue
+                        gt++
+                    }
+                    if (gt == 0) continue
+                    gm = 0
+                    for (j = 1; j <= k; j++) {
+                        gp = ga[j]
+                        if (gp == "") continue
+                        gsub(/^\/+/, "", gp)
+                        if (gp ~ /^etc\/uci-defaults\//) continue
+                        # 含 shell 特殊字符/空格的路径保守视为存在（防误判误删）
+                        if (gp ~ /[$`"\\ ]/) continue
+                        if (gp in gmiss) gm++
+                    }
+                    if (gm * 2 >= gt) { drop[on[i]] = 1; gh++ }
+                }
+            }
             # 1.6) 路径冲突包（2026-12-15 新增）: overlay 独有包与 rom 包共用
             #   至少 1 条完整文件路径 → 旧镜像遗留记录。保留会形成"双包同文件"，
             #   `apk fix` 会把其中一方判为冲突并 purge（可能连带删共享 .so）。
@@ -445,7 +511,7 @@ stale_scan() {
             } while (ch)
             nd = 0
             for (d in drop) nd++
-            printf "%d %d %d %d %d\n", np + 0, nd, ph + 0, cf + 0, probe + 0
+            printf "%d %d %d %d %d %d\n", np + 0, nd, ph + 0, cf + 0, probe + 0, gh + 0
             for (d in drop) print d
         }
     ' "$1" "$2"
@@ -542,12 +608,13 @@ sync_apk_db() {
     kv_rom=$(db_kernel_v "$rom_db")
 
     # 死记录扫描（同时给出 overlay 独有数；首行第3/4/5字段=幻影数/路径冲突数/探针ok）
-    local scan n_ov n_drop drop_names n_ph n_cf probe_ok
+    local scan n_ov n_drop drop_names n_ph n_gh n_cf probe_ok
     scan=$(stale_scan "$rom_db" "$upper_db")
     n_ov=$(echo "$scan" | head -1 | awk '{print $1}')
     n_drop=$(echo "$scan" | head -1 | awk '{print $2}')
     n_ph=$(echo "$scan" | head -1 | awk '{print $3+0}')
     n_cf=$(echo "$scan" | head -1 | awk '{print $4+0}')
+    n_gh=$(echo "$scan" | head -1 | awk '{print $6+0}')
     probe_ok=$(echo "$scan" | head -1 | awk '{print $5+0}')
     drop_names=$(echo "$scan" | tail -n +2)
     if [ "${probe_ok:-1}" -eq 0 ]; then
@@ -571,7 +638,7 @@ sync_apk_db() {
         return 0
     fi
 
-    log "apk db: overlay kernel=$kv_upper rom kernel=$kv_rom stale+phantom+conflict=$n_drop (phantom=$n_ph conflict=$n_cf) missing=$n_miss pin_mismatch=$n_pin version_drift=$n_drift -> rebuild"
+    log "apk db: overlay kernel=$kv_upper rom kernel=$kv_rom stale+phantom+ghost+conflict=$n_drop (phantom=$n_ph ghost=$n_gh conflict=$n_cf) missing=$n_miss pin_mismatch=$n_pin version_drift=$n_drift -> rebuild"
 
     local n_rom n_upper n_keep
     n_rom=$(grep -c '^P:' "$rom_db")
@@ -582,8 +649,8 @@ sync_apk_db() {
     # 文件以 \n\n 结尾；因此必须按空行分段（RS=""）整块处理 —— 以 P: 为块首
     # 的旧实现会把 C: 行错位（计数翻倍/丢 C:/孤儿 C: 块），DRYRUN 实测已证伪。
     if [ -n "$DRYRUN" ]; then
-        log "DRYRUN: would rebuild db = rom($n_rom) + keep($n_keep = overlay-only $n_ov - drop $n_drop [phantom $n_ph conflict $n_cf]), backup of $n_upper-pkg db (missing=$n_miss pin_mismatch=$n_pin version_drift=$n_drift)"
-        [ -n "$drop_names" ] && log "DRYRUN: would drop stale/phantom/conflict: $(echo $drop_names)"
+        log "DRYRUN: would rebuild db = rom($n_rom) + keep($n_keep = overlay-only $n_ov - drop $n_drop [phantom $n_ph ghost $n_gh conflict $n_cf]), backup of $n_upper-pkg db (missing=$n_miss pin_mismatch=$n_pin version_drift=$n_drift)"
+        [ -n "$drop_names" ] && log "DRYRUN: would drop stale/phantom/ghost/conflict: $(echo $drop_names)"
         return 0
     fi
 

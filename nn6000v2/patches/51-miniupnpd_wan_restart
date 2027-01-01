@@ -1,0 +1,47 @@
+#!/bin/sh
+# 51-miniupnpd_wan_restart - WAN 重拨/地址变更后重启 miniupnpd（2027-01-01）
+#
+# 背景（设备 r0-057009d / kernel 6.18.68 / miniupnpd-nftables 2.3.11-r1 实测）:
+#   1) WAN 短暂无 IPv4 时 miniupnpd update_disable_port_forwarding()
+#      （miniupnpd.c 2.3.11 L1173-1213）会置 disable_port_forwarding=1（L1192）；
+#      WAN 重拨后地址是 CGNAT 私网（10.219.x，reserved=1），而清除分支只认
+#      `disable_port_forwarding && !reserved`（L1208）→ 标志永久卡在 1 →
+#      upnp_redirect_internal()（upnpredirect.c L416）所有新增映射直接 return -1，
+#      UPnP/PCP 同时失效，日志只见 "PCP MAP: failed to add mapping"。
+#      实证: 2026-12-31 18:56:28 重拨（日志 "ext interface pppoe-wan has no IPv4
+#      address. Network is down"），此后 02:55/03:25 的 PCP MAP 全部失败；
+#      12:42 重启 daemon 后同一 PCP 请求立即成功（result=0，nft 规则+lease 写入）。
+#   2) WAN ifup/ifupdate 会触发 20-firewall hotplug 的 `fw4 reload`
+#      （/etc/hotplug.d/iface/20-firewall），重建 table inet fw4 时
+#      upnp_prerouting/upnp_forward 被清空，而 miniupnpd 不知情、不重加规则，
+#      已建映射静默失效（实测重拨后两链为空、lease 文件仍有 5 条）。
+#      重启 daemon 会按 lease 文件恢复未过期映射（实测恢复 5 条）。
+#   3) 上游 /etc/hotplug.d/iface/50-miniupnpd 只在 ext_ifname 配置与设备名不一致
+#      时重启；PPPoE 重拨设备名恒为 pppoe-wan → 不重启。
+# 行为: wan/wan_6 的 ifup，或带地址更新的 ifupdate，且 miniupnpd 正在运行时重启
+#   daemon。30s 去抖（同一次重拨会连发 ifup/ifupdate/wan_6 多个事件）。
+# 实测（2027-01-01）: lan ifup 不重启；wan ifup 重启；30s 内再次 wan ifup 跳过；
+#   ifdown 跳过。
+# 移除条件: 上游 miniupnpd 修复 disable_port_forwarding 清除条件（reserved +
+#   ext_allow_private_ipv4 时恢复为 0），或上游 hotplug 能在 WAN 重拨/fw4 reload
+#   后自动恢复映射 → 删除本脚本与 system.sh 中对应 install 行。
+#   （验证: WAN 重拨后 upnp_prerouting 有规则且日志无 "PCP MAP: failed to add"）
+[ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || exit 0
+case "$INTERFACE" in wan|wan_6) ;; *) exit 0 ;; esac
+# ifupdate 仅在地址变化时重启（对齐 20-firewall 对 ifupdate 的过滤思路）
+if [ "$ACTION" = "ifupdate" ] && [ -z "$IFUPDATE_ADDRESSES" ]; then
+    exit 0
+fi
+/etc/init.d/miniupnpd running 2>/dev/null || exit 0
+tsf=/tmp/miniupnpd_wan_restart.ts
+now=$(date +%s)
+last=$(cat "$tsf" 2>/dev/null)
+if [ -n "$last" ]; then
+    d=$((now - last))
+    if [ "$d" -ge 0 ] && [ "$d" -lt 30 ]; then
+        exit 0
+    fi
+fi
+echo "$now" > "$tsf"
+logger -t miniupnpd-wan-restart "WAN ${ACTION} (${INTERFACE}), restarting miniupnpd"
+/etc/init.d/miniupnpd restart

@@ -191,7 +191,11 @@ install_tuning_scripts() {
     # 只在 keyfile 含 >=1 行 ssh-* 公钥时才改配置，否则告警并保持原状（防锁死）
     install -Dm755 "$BASE_PATH/patches/ssh_harden" \
         "$target_dir/base-files/etc/init.d/ssh_harden"
-    echo "已安装 fix_firewall_harden / system_tune / ssh_harden 脚本（ppe-only，无 nss_tune；sysctl_custom 已移除）"
+    # 2027-01-01 新增: WAN 重拨/地址变更后重启 miniupnpd（修 disable_port_forwarding
+    #   卡 1 + fw4 reload 清空 upnp 链；详见脚本头注释）。hotplug 脚本无需 enable。
+    install -Dm755 "$BASE_PATH/patches/51-miniupnpd_wan_restart" \
+        "$target_dir/base-files/etc/hotplug.d/iface/51-miniupnpd_wan_restart"
+    echo "已安装 fix_firewall_harden / system_tune / ssh_harden 脚本 + 51-miniupnpd_wan_restart hotplug（ppe-only，无 nss_tune；sysctl_custom 已移除）"
 }
 
 # H3+H4: overlay 遮蔽修复（START=01，早于全部被托管脚本）
@@ -429,6 +433,34 @@ fix_miniupnpd_patches() {
         rm -f "$dir/$name"
         echo "正在移除已被上游合并的 miniupnpd 补丁：$name"
     done
+}
+
+# 2027-01-01 新增: 静默 CGNAT 下 GetExternalIPAddress 的重复警告。
+#   背景: 本宽带 WAN 为 CGNAT 私网地址(10.219.x)，ext_allow_private_ipv4=1 时
+#   miniupnpd upnpsoap.c GetExternalIPAddress()（2.3.11 L420-425）每次调用都打
+#   syslog(LOG_WARNING, "IGNORED : private/reserved address ... is not suitable for
+#   external IP")，客户端(PTL 等)约每 35min 轮询一次 → 约 74 行/天。设备实测
+#   logread 显示 daemon.debug 也会出现，降级日志级别无法静默 → 只能删该行
+#   syslog；映射/返回地址等行为不变。
+#   版本守卫: 仅当 feed Makefile PKG_VERSION:=2.3.11 时注入补丁（补丁基于与
+#   PKG_HASH 91994b12... 相同的 2.3.11 源码生成，dry-run 通过）；升版则跳过并
+#   告警（避免补丁失配打断构建，代价仅警告噪声回归）。
+#   移除条件: 上游 miniupnpd 删除/降级该警告或提供开关后，删本函数、update.sh
+#   中调用行与 patches/miniupnpd-050-silence-cgnat-external-ip-warning.patch。
+quiet_miniupnpd_warning() {
+    local pkg="$BUILD_DIR/feeds/packages/net/miniupnpd"
+    local mk="$pkg/Makefile"
+    local dst="$pkg/patches/050-silence-cgnat-external-ip-warning.patch"
+    if [ ! -f "$mk" ]; then
+        echo "警告: 未找到 $mk，跳过 miniupnpd 噪声补丁（警告噪声保留）" >&2
+        return 0
+    fi
+    if ! grep -q '^PKG_VERSION:=2\.3\.11' "$mk"; then
+        echo "警告: miniupnpd 版本非 2.3.11，跳过 050-silence-cgnat-external-ip-warning.patch（警告噪声保留）" >&2
+        return 0
+    fi
+    install -Dm644 "$BASE_PATH/patches/miniupnpd-050-silence-cgnat-external-ip-warning.patch" "$dst"
+    echo "已注入 miniupnpd 050-silence-cgnat-external-ip-warning.patch"
 }
 
 update_nginx_ubus_module() {

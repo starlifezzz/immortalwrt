@@ -99,6 +99,12 @@ detect_wifi() {
 # 改策略只改表，不再散落在 if 分支里；顺序即绑定顺序（影响仅日志顺序）。
 # 2026-10-21 真机: IPQ6018 /proc/interrupts 无 edma_* 中断（以太网为
 #   bam_dma + nss_queue*），原表中 edma_* 行均为不匹配的空操作，已移除。
+# 2027-01-01 真机(PPE-only, r0-057009d): 有 edma_txcmpl/rxfill/rxdesc0-3 共 12 条
+#   + edma_misc 1 条（/proc/interrupts 实测）。qca_edma 驱动已按通道绑核：
+#   ch0 irq 19/20/21→CPU0、ch1 irq 23/24/25→CPU1、ch2 irq 26/27/28→CPU2、
+#   ch3 irq 29/30/31→CPU3（smp_affinity_list 实测），edma_misc irq 22→0-3，
+#   bam_dma irq 15/16→0-3；本表无需干预。nss_queue0 行在该平台为空操作
+#   （无 nss_queue* 中断）。
 ######################################################################
 affinity_profile() {
     case "$1" in

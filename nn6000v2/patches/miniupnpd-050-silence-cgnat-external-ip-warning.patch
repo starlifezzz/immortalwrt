@@ -1,0 +1,12 @@
+--- a/upnpsoap.c
++++ b/upnpsoap.c
+@@ -419,7 +419,8 @@
+ 			ext_ip_addr[0] = '\0';
+ 		} else if (addr_is_reserved(&addr)) {
+ 			if (GETFLAG(ALLOWPRIVATEIPV4MASK)) {
+-				syslog(LOG_WARNING, "IGNORED : private/reserved address %s is not suitable for external IP", ext_ip_addr);
++				/* nn6000v2: silence repeated CGNAT warning on each GetExternalIPAddress
++				 * (behavior unchanged, CGNAT with ext_allow_private_ipv4=1) */
+ 			} else {
+ 				syslog(LOG_NOTICE, "private/reserved address %s is not suitable for external IP", ext_ip_addr);
+ 				ext_ip_addr[0] = '\0';

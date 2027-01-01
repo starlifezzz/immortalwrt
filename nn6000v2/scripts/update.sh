@@ -44,6 +44,7 @@ main() {
     fix_libffi_missing
     update_feeds
     fix_miniupnpd_patches
+    quiet_miniupnpd_warning
     update_golang
     clone_quickfile
     fix_quickfile_rust
