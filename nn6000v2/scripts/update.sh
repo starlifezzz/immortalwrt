@@ -53,7 +53,8 @@ main() {
     clone_easytier
     clone_luci_tailscale
     install_feeds
-    fix_smartdns_makefile
+    # 2027-01-02 清理(C3): fix_smartdns_makefile / install_pbr_isp / fix_pbr_ip_forward 已删除
+    #   —— smartdns 与 pbr 在 .config 均为 =n（零使用件），对应函数与 patches/pbr.user.isp 一并移除
     remove_tweaked_packages
     dedupe_feed_packages
     fix_default_set
@@ -68,6 +69,8 @@ main() {
     # 2026-12-28 切 immortalwrt master 后以下三项不再需要（master 已含）:
     #   openssl 3.5.10 / dropbear 2026.95 / dnsmasq 安全补丁（上游已在主仓库）
     #   内核已为 6.18.68（ppe-only 分支已删除旧 patches/kernel 素材及升级/补丁函数）
+    # 2027-01-02 清理(C1): 未调用的 install_upstream_security_fixes / restore_rust_feed
+    #   函数与 patches/upstream/ 素材一并删除（死代码 + 死素材）
     fix_nn6000_gpio_conflict
     install_tuning_scripts
     install_overlay_shadow
@@ -82,8 +85,6 @@ main() {
     set_nginx_default_config
     update_nginx_ubus_module
     update_uwsgi_limit_as
-    install_pbr_isp
-    fix_pbr_ip_forward
 }
 
 main "$@"

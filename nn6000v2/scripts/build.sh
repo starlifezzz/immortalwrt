@@ -24,6 +24,15 @@ if [[ ! -f $CONFIG_FILE ]]; then
     exit 1
 fi
 
+# R2 (2027-01-02): 「仅 nowifi」用法（Dev 名含 nowifi）从未实现 —— 旧逻辑中
+# make / nowifi 后处理段都被 `!= *"nowifi"*` 门控跳过，脚本 rc=0 且 0 产物（静默空跑）。
+# 本仓库变体由一次构建自动产出（WiFi 版 + 接续 nowifi 版），故对该用法显式报错退出。
+if [[ "$Dev" == *"nowifi"* ]]; then
+    echo "错误: Dev 名 '$Dev' 含 nowifi —— 「仅 nowifi」构建路径未实现（旧行为是静默空跑、无产物）。" >&2
+    echo "      请用 configs/ 下不带 nowifi 的配置名（如 link_nn6000v2_ppe）；一次构建会自动产出 WiFi + nowifi 双版本。" >&2
+    exit 1
+fi
+
 # Use environment variables or defaults for repo config
 # 上游为官方 immortalwrt/immortalwrt master（apk 体系、内核 6.18.68）；
 # ppe-only 实验分支：使用上游自带的 qca_edma + qca_ppe（PPE）路径，不注入 NSS overlay
@@ -221,11 +230,51 @@ make defconfig
 # defconfig 后置校验：确认 .config 里「必须由 .config 显式开启」的关键符号真的生效。
 # 背景: 上游曾用 Config.in 的 default 隐式开启 OPENSSL_KTLS，2026-10 改成无 default 裸 bool，
 #       system.sh 的 sed workaround 因此静默失效（已删除）。这里做兜底告警，避免再次静默降级。
-for sym in CONFIG_OPENSSL_KTLS; do
+for sym in CONFIG_OPENSSL_KTLS CONFIG_PACKAGE_kmod-nft-offload CONFIG_PACKAGE_kmod-tcp-bbr; do
     if ! grep -q "^${sym}=y$" .config; then
         echo "警告: ${sym} 在 defconfig 后未生效（上游符号改名/移除 或 .config 缺项），相关功能会静默降级" >&2
     fi
 done
+
+# PPE/EDMA 内核符号（本 ppe-only 线的核心能力）不在 .config，直接核对源树
+# target/linux/qualcommax/ipq60xx/config-default（上游若改成 not set，硬件卸载
+# 会静默消失 —— 运行时由 healthcheck H2 兜底）。
+qca_default_cfg="$BASE_PATH/../$BUILD_DIR/target/linux/qualcommax/ipq60xx/config-default"
+if [ -f "$qca_default_cfg" ]; then
+    for sym in CONFIG_QCOM_EDMA CONFIG_QCOM_80211AX_PPE; do
+        if ! grep -q "^${sym}=y$" "$qca_default_cfg"; then
+            echo "警告: ${sym} 未在 ipq60xx/config-default 启用（上游内核配置已变），PPE/EDMA 硬件卸载可能静默失效" >&2
+        fi
+    done
+else
+    echo "警告: 未找到 $qca_default_cfg，无法核对 PPE/EDMA 内核符号" >&2
+fi
+
+# 构建指纹（R3, 2027-01-02）: 写入 rootfs /etc/nn6000v2-buildinfo，刷机后用
+# healthcheck.sh H5 可核对镜像来自哪个上游 commit / 哪个 config 哈希。
+# 必须在第一次 make 之前写（base-files 包只在首次安装时打包进 rootfs）；WiFi 与
+# nowifi 两变体共用同一份指纹（变体仍按 /rom 内容判定，见体检 H5）。
+write_buildinfo() {
+    local info_file="$BASE_PATH/../$BUILD_DIR/package/base-files/files/etc/nn6000v2-buildinfo"
+    local up_commit config_sha
+    up_commit=$(git -C "$BASE_PATH/../$BUILD_DIR" rev-parse HEAD 2>/dev/null || echo unknown)
+    # CONFIG_SHA256 = configs/$Dev.config 源文件哈希（defconfig 前的输入）
+    config_sha=$(sha256sum "$CONFIG_FILE" 2>/dev/null | awk '{print $1}')
+    mkdir -p "$(dirname "$info_file")"
+    cat > "$info_file" <<EOF
+# nn6000v2 构建指纹（build.sh 生成，勿手改；刷机后供 healthcheck.sh H5 核对）
+BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+DEVICE_MODEL=$Dev
+TARGET_PLATFORM=qualcommax/ipq60xx
+UPSTREAM_REPO=$REPO_URL
+UPSTREAM_BRANCH=$REPO_BRANCH
+UPSTREAM_COMMIT=$up_commit
+CONFIG_NAME=$Dev.config
+CONFIG_SHA256=${config_sha:-unknown}
+EOF
+    echo "已写入构建指纹: $info_file (upstream=${up_commit:0:12} config_sha=${config_sha:0:12})"
+}
+write_buildinfo
 
 if [[ $Build_Mod == "debug" ]]; then
     exit 0

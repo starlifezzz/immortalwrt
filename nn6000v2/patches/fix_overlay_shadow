@@ -102,6 +102,9 @@ MANAGED_FILES="
 # 会继续执行旧逻辑（旧 fix_luci_ucode 用 cp 覆盖，与新 rom 内容打架）。
 # iStore 相关项来自 2026-12-30 设备 /overlay/upper 实测（旧固件残留）；
 # 目录项由 prune_legacy 递归删除。
+# 2027-01-02（R7）: /etc/config/{nss_freq,pbr,smartdns,sqm} 是旧固件（NSS 线）独有配置，
+#   对应包在当前 PPE-only 镜像中已不存在（world/grep 无），/rom/etc/config 亦无此 4 文件
+#   → 仅存在于 overlay 的残留；rom 无同名文件时 prune_legacy 会删掉（有则不动）。
 LEGACY_FILES="
 /etc/init.d/fix_luci_ucode
 /etc/init.d/fix_istorex
@@ -159,6 +162,10 @@ LEGACY_FILES="
 /etc/uci-defaults/998_set_nss_freq
 /etc/nginx/conf.d/quickstart_icons.location
 /etc/nginx/conf.d/quickstart_icons.locations
+/etc/config/nss_freq
+/etc/config/pbr
+/etc/config/smartdns
+/etc/config/sqm
 "
 
 # 已从镜像移除且不再需要的 overlay 独有包（旧 overlay 的 db/world 若仍残留，
@@ -255,6 +262,25 @@ prune_legacy() {
                 rm -f "$upper"
             fi
             log "pruned legacy overlay entry: $f"
+        fi
+    done
+}
+
+# R1 (2027-01-02): 清理 overlay 残留的 uwsgi rc.d 链接。
+#   旧固件 uwsgi.init 的 START 不同，overlay 里留下过 S79uwsgi（设备实测 Oct 20 遗留），
+#   与 /rom 的 S93uwsgi 并存 → 开机按两个链接各启动一次 uwsgi。
+#   只删「/rom/etc/rc.d 无同名链接」的 uwsgi 链接（S93uwsgi 在 rom 中，保留）。
+prune_stale_uwsgi_links() {
+    local l base
+    for l in /overlay/upper/etc/rc.d/S*uwsgi /overlay/upper/etc/rc.d/K*uwsgi; do
+        [ -e "$l" ] || continue
+        base=${l##*/}
+        [ -e "/rom/etc/rc.d/$base" ] && continue
+        if [ -n "$DRYRUN" ]; then
+            log "DRYRUN: would prune stale rc.d link: $base"
+        else
+            rm -f "$l"
+            log "pruned stale rc.d link: $base"
         fi
     done
 }
@@ -826,6 +852,7 @@ apply() {
         report "--- start rev=$(cat /rom/etc/openwrt_version 2>/dev/null || echo unknown) ---"
     fi
     prune_legacy
+    prune_stale_uwsgi_links
     sync_managed
     sync_apk_db
     sync_apk_world

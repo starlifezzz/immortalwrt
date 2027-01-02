@@ -17,12 +17,14 @@
 #   PSTORE HWCLK DATA_MNT DATA_DEV DMESG_CMD AUDIT_CMD X_MAX
 #   OVL_WARN(85) OVL_FAIL(95) IDX_MAX_AGE(30)
 #   EXPECT_REV EXPECT_FILE EXPECT_SHA256
+#   BUILDINFO(/etc/nn6000v2-buildinfo) EXPECT_CONFIG_SHA256 EXPECT_COMMIT   # H5 构建指纹
 #   IRQ_FILE(/proc/interrupts) STAT_FILE(/proc/stat) IRQ_SECS(1)   # H2b 中断倾斜
 #   e.g. APK_WORLD=/etc/hostname sh healthcheck.sh   # 人为制造 db!=world → 必须 FAIL 且 rc=1
 #        DMESG_CMD='echo EXT4-fs (sda1): recovery complete' sh healthcheck.sh  # 伪造非正常关机签名
 #        IRQ_FILE=/tmp/fake_irq STAT_FILE=/tmp/fake_stat sh healthcheck.sh   # H2b 失败路径演示
 #        PPE_OFFLOAD=/etc/hostname sh healthcheck.sh   # H2 失败路径演示（缺 PPE 计数 → FAIL）
 #        AUDIT_CMD="printf 'X usr/lib/foo\n'" sh healthcheck.sh  # H1b 失败路径演示
+#        EXPECT_CONFIG_SHA256=deadbeef BUILDINFO=/etc/hostname sh healthcheck.sh  # H5 buildinfo 失败路径演示
 ######################################################################
 
 APK_DB=${APK_DB:-/lib/apk/db/installed}
@@ -49,6 +51,9 @@ IDX_MAX_AGE=${IDX_MAX_AGE:-30}
 EXPECT_REV=${EXPECT_REV:-}
 EXPECT_FILE=${EXPECT_FILE:-}
 EXPECT_SHA256=${EXPECT_SHA256:-}
+BUILDINFO=${BUILDINFO:-/etc/nn6000v2-buildinfo}
+EXPECT_CONFIG_SHA256=${EXPECT_CONFIG_SHA256:-}
+EXPECT_COMMIT=${EXPECT_COMMIT:-}
 
 FAIL=0
 WARN=0
@@ -378,6 +383,23 @@ rev=$(grep -o "DISTRIB_REVISION='[^']*'" "$ROM/etc/openwrt_release" 2>/dev/null 
 info "revision: ${rev:-未知}"
 if [ -n "$EXPECT_REV" ]; then
     if [ "$rev" = "$EXPECT_REV" ]; then ok "revision 与预期一致 ($rev)"; else bad "revision '$rev' != 预期 '$EXPECT_REV'"; fi
+fi
+
+# 构建指纹（R3, 2027-01-02）: build.sh 写入 /etc/nn6000v2-buildinfo。
+# 旧镜像无此文件 → 只 WARN（不 FAIL，避免旧固件误报）。
+if [ -r "$BUILDINFO" ]; then
+    b_date=$(sed -n 's/^BUILD_DATE=//p' "$BUILDINFO" 2>/dev/null | head -1)
+    b_commit=$(sed -n 's/^UPSTREAM_COMMIT=//p' "$BUILDINFO" 2>/dev/null | head -1)
+    b_sha=$(sed -n 's/^CONFIG_SHA256=//p' "$BUILDINFO" 2>/dev/null | head -1)
+    info "buildinfo: date=${b_date:-?} commit=${b_commit:-?} config_sha=${b_sha:-?}"
+    if [ -n "$EXPECT_COMMIT" ]; then
+        if [ "$b_commit" = "$EXPECT_COMMIT" ]; then ok "buildinfo commit 与预期一致 ($b_commit)"; else bad "buildinfo commit '$b_commit' != 预期 '$EXPECT_COMMIT'"; fi
+    fi
+    if [ -n "$EXPECT_CONFIG_SHA256" ]; then
+        if [ "$b_sha" = "$EXPECT_CONFIG_SHA256" ]; then ok "buildinfo config_sha 与预期一致"; else bad "buildinfo config_sha '$b_sha' != 预期 '$EXPECT_CONFIG_SHA256'"; fi
+    fi
+else
+    warn "$BUILDINFO 不存在（旧镜像无构建指纹；含 buildinfo 的镜像由 build.sh 写入）"
 fi
 
 # 内核与模块目录必须同版本（内核升级但模块未跟 = 隐性坏包）

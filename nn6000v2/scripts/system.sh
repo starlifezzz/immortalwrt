@@ -377,51 +377,6 @@ fix_quickfile_rust() {
     fi
 }
 
-fix_smartdns_makefile() {
-    local makefile="$BUILD_DIR/feeds/openwrt_packages/smartdns/Makefile"
-    if [ ! -f "$makefile" ]; then
-        makefile="$BUILD_DIR/feeds/packages/net/smartdns/Makefile"
-    fi
-    if [ ! -f "$makefile" ]; then
-        echo "smartdns Makefile not found, skip fix"
-        return 0
-    fi
-
-    echo "正在修复 smartdns Makefile，移除 Rust UI 依赖..."
-    
-    # 删除 Rust package include
-    sed -i '/rust-package.mk/d' "$makefile"
-    # 删除 Rust 相关变量
-    sed -i '/^RUST_PKG/d' "$makefile"
-    sed -i '/^PKG_BUILD_DEPENDS.*smartdns-ui/d' "$makefile"
-    sed -i '/^PKG_CONFIG_DEPENDS.*smartdns-ui/d' "$makefile"
-    # 删除 smartdns-ui 包定义
-    sed -i '/^define Package\/smartdns-ui/,/^endef/d' "$makefile"
-    # 删除 Build/Prepare 中的 smartdns-webui 下载
-    sed -i '/^define Download\/smartdns-webui/,/^endef/d' "$makefile"
-    sed -i '/smartdns-webui/d' "$makefile"
-    # 删除 Build/Prepare 和 Build/Compile 中的 ifneq 块
-    sed -i '/ifneq.*CONFIG_PACKAGE_smartdns-ui/,/endif/d' "$makefile"
-    # 删除 smartdns-ui 安装规则
-    sed -i '/^define Package\/smartdns-ui\/install/,/^endef/d' "$makefile"
-    # 删除 smartdns-ui 的 eval
-    sed -i '/smartdns-ui)/d' "$makefile"
-    # 2026-10-30 加护栏：以上全是「按形态删行」，上游改写 Makefile 结构时会静默
-    # 删不掉 → smartdns-ui 仍被求值（拉 node/rust host 依赖）。删完必须复查。
-    if grep -q 'smartdns-ui' "$makefile"; then
-        echo "警告: smartdns Makefile 仍残留 smartdns-ui 引用（上游结构已变），需人工核对 fix_smartdns_makefile" >&2
-        grep -n 'smartdns-ui' "$makefile" | head -5 >&2
-    fi
-    # 补充缺失的 zlib 依赖
-    if grep -q 'DEPENDS:=.*+i386:libatomic +libopenssl' "$makefile"; then
-        if ! grep -q '+zlib' "$makefile"; then
-            sed -i 's/DEPENDS:=+i386:libatomic +libopenssl/DEPENDS:=+i386:libatomic +libopenssl +zlib/' "$makefile"
-        fi
-    fi
-    
-    echo "smartdns Makefile 修复完成"
-}
-
 # 移除已被上游 2.3.11 吸收的 miniupnpd 补丁（VIKINGYFY 99c39ee7 起），
 # 否则 feed 补丁与源码不匹配导致 build 中断。
 # 移除条件：上游 miniupnpd 版本回退到 2.3.9 或补丁重新与源码匹配时，可删除本函数与调用。
@@ -463,6 +418,12 @@ quiet_miniupnpd_warning() {
     echo "已注入 miniupnpd 050-silence-cgnat-external-ip-warning.patch"
 }
 
+# 2027-01-02 核对（C4）: 上游 immortalwrt/packages net/nginx/Makefile 仍钉
+#   SOURCE_DATE:=2020-09-06 / b2d7260dcb42…（旧），本函数覆盖为 2024-03-02 /
+#   564fa3e9c2b0…；经 GitHub API 核对，564fa3e9 即 Ansuel/nginx-ubus-module 的
+#   HEAD（最后提交 2024-03-02T14:11:56Z，「README: ... deprecate parallel_req」），
+#   pin 未落后，无需更新。若上游 feed 自行 bump 到更新版本，下方 sed 会因源串
+#   不匹配而告警（guard 在 grep SOURCE_VERSION）。
 update_nginx_ubus_module() {
     local makefile_path="$BUILD_DIR/feeds/packages/net/nginx/Makefile"
     local source_date="2024-03-02"
@@ -493,96 +454,7 @@ update_nginx_ubus_module() {
 # 2026-10-30 移除 fix_openssl_ktls：上游 f9b0ce7 的 package/libs/openssl/Config.in
 # 已把 OPENSSL_KTLS 改为无 default 的裸 bool（不再出现 select/depends PACKAGE_kmod-tls），
 # 原 sed 恒不命中 → kTLS 会静默变成关闭。改为在 .config 显式 CONFIG_OPENSSL_KTLS=y
-# （见 configs/link_nn6000v2_immwrt.config），由 build.sh 的 defconfig 后置校验兜底。
-
-install_pbr_isp() {
-    local pbr_pkg_dir="$BUILD_DIR/package/feeds/packages/pbr"
-    local pbr_dir="$pbr_pkg_dir/files/usr/share/pbr"
-    local pbr_conf="$pbr_pkg_dir/files/etc/config/pbr"
-    local pbr_makefile="$pbr_pkg_dir/Makefile"
-    local pbr_init_script="$pbr_pkg_dir/files/etc/init.d/pbr"
-
-    if [ -d "$pbr_pkg_dir" ]; then
-        echo "正在安装 PBR 多 ISP 自动识别脚本..."
-        install -Dm755 "$BASE_PATH/patches/pbr.user.isp" "$pbr_dir/pbr.user.isp"
-
-        if [ -f "$pbr_makefile" ]; then
-            if ! grep -q "pbr.user.isp" "$pbr_makefile"; then
-                echo "正在修改 PBR Makefile 添加安装规则..."
-                sed -i '/pbr.user.netflix.*\$(1)/a\
-	$(INSTALL_DATA) ./files/usr/share/pbr/pbr.user.isp $(1)/usr/share/pbr/pbr.user.isp' "$pbr_makefile"
-            fi
-        fi
-        
-        # Add auto-retry mechanism to pbr init script
-        if [ -f "$pbr_init_script" ]; then
-            echo "正在添加 PBR 自动重试机制..."
-            # Simple retry: try every 10s for up to 50s if not configured
-            cat >> "$pbr_init_script" << 'EOF'
-
-# PBR auto-retry (simple version)
-[ -f /var/run/pbr_configured ] || ( for i in 1 2 3 4 5; do
-    sleep 10
-    /usr/share/pbr/pbr.user.isp >/dev/null 2>&1 && break
-done ) &
-EOF
-        fi
-    fi
-
-    if [ -f "$pbr_conf" ]; then
-        if ! grep -q "pbr.user.isp" "$pbr_conf"; then
-            echo "正在添加 PBR ISP 自动识别配置条目..."
-            sed -i "/option path '\/usr\/share\/pbr\/pbr.user.netflix'/,/option enabled '0'/{
-                /option enabled '0'/a\\
-\\
-config include\\
-	option path '/usr/share/pbr/pbr.user.isp'\\
-	option enabled '1'
-            }" "$pbr_conf"
-        fi
-    fi
-}
-
-fix_pbr_ip_forward() {
-    local pbr_pkg_dir="$BUILD_DIR/package/feeds/packages/pbr"
-    local pbr_init_script="$pbr_pkg_dir/files/etc/init.d/pbr"
-
-    if [ ! -d "$pbr_pkg_dir" ]; then
-        echo "PBR package directory not found: $pbr_pkg_dir"
-        return 1
-    fi
-
-    if [ ! -f "$pbr_init_script" ]; then
-        echo "PBR init script not found: $pbr_init_script"
-        return 1
-    fi
-
-    # Check if fix is already applied (enabled check already present)
-    if grep -q '\[ -n "$enabled" \] && \[ -n "$strict_enforcement" \]' "$pbr_init_script"; then
-        echo "PBR IP Forward fix already applied"
-        return 0
-    fi
-
-    # Check if the original pattern exists that needs fixing
-    if ! grep -q '\[ -n "$strict_enforcement" \] && \[ "$(cat /proc/sys/net/ipv4/ip_forward)"' "$pbr_init_script"; then
-        echo "PBR IP Forward: 未找到需要修复的代码，可能上游已修复或此版本无此问题"
-        return 0
-    fi
-
-    echo "正在应用 PBR IP Forward 修复..."
-    # Fix: Add enabled check before strict_enforcement check
-    # Original: if [ -n "$strict_enforcement" ] && [ "$(cat /proc/sys/net/ipv4/ip_forward)" != "0" ]; then
-    # Fixed:   if [ -n "$enabled" ] && [ -n "$strict_enforcement" ] && [ "$(cat /proc/sys/net/ipv4/ip_forward)" != "0" ]; then
-    sed -i 's/\[ -n "\$strict_enforcement" \] && \[ "\$(cat \/proc\/sys\/net\/ipv4\/ip_forward)"/\[ -n "\$enabled" \] \&\& \[ -n "\$strict_enforcement" \] \&\& \[ "\$(cat \/proc\/sys\/net\/ipv4\/ip_forward)"/' "$pbr_init_script"
-    
-    if grep -q '\[ -n "$enabled" \] && \[ -n "$strict_enforcement" \]' "$pbr_init_script"; then
-        echo "PBR IP Forward 修复应用成功"
-        return 0
-    else
-        echo "修复应用失败：未找到预期的修复内容"
-        return 1
-    fi
-}
+# （见 configs/link_nn6000v2_ppe.config），由 build.sh 的 defconfig 后置校验兜底。
 
 set_nginx_default_config() {
     # 源文件是 files/nginx.config（nginx-ssl-util Makefile:
@@ -649,8 +521,9 @@ update_uwsgi_limit_as() {
 #     smartdns                  kenzok8 48.4-r2（设备在用） vs immortalwrt/packages net/smartdns 48.4-r1
 #     luci-app-tailscale-community  Tokisaki 克隆钉版 d9a3954（=其 master HEAD）vs luci feed
 #
-# smartdns 额外风险: fix_smartdns_makefile 只优先 patch feeds/openwrt_packages/smartdns；
-#   若 packages feed 侧胜出，Rust UI 剥离补丁作用不到真正被编译的 Makefile。
+# smartdns 说明 (2027-01-02): smartdns / luci-app-smartdns 在当前 .config 为 =n（零使用），
+#   原 fix_smartdns_makefile（剥离 smartdns-ui 的 Rust 依赖）已随 2027-01-02 清理删除；
+#   若将来恢复 smartdns =y，需重新处理 smartdns-ui 的 Rust 依赖，并保持本处去重生效。
 # tailscale-community 注意: 它在 kenzok8 GitHub 上没有（404 属正常），由
 #   clone_luci_tailscale 克隆 Tokisaki-Galaxy 钉版注入 feeds/openwrt_packages，
 #   显式清单装的就是钉版 —— 显式条目不是死条目，勿删。
@@ -693,180 +566,6 @@ dedupe_feed_packages() {
         rm -rf "$argon_app"
         echo "dedupe: 已移除 luci feed 的 luci-app-argon-config（argon-config 已由主题内置/PKG_PROVIDES）"
     fi
-}
-
-# ---------- 上游定点安全补丁（2026-12-15）----------
-# 背景: 构建基线 VIKINGYFY/immortalwrt main 冻结于 f9b0ce7(2026-10-15)，此后
-#   0 提交；其上游 immortalwrt/immortalwrt master 之后补齐了三项安全内容:
-#     1) openssl 3.5.9 -> 3.5.10（CVE-2026-35190/84785/84786/88822/88823/95691/95692…）
-#     2) dropbear 2026.94 -> 2026.95 + root 的 authorized_keys 自身权限检查
-#        （8e7c595: OpenWrt 专用补丁 checkpubkeyperms() 对 root 只查 /etc/dropbear
-#         目录、不查 authorized_keys 文件本身）
-#     3) dnsmasq 001-027 安全补丁（double-free / UAF / OOB read / OOB write /
-#        DNSSEC bypass / TFTP 目录逃逸 等）
-#   仓库另有 owrt 分支（2026-12-15 默认分支），但其删除了整套 NSS offload
-#   （package/qca-nss 10 -> 2 子包、patches-6.18 中 0600-* ECM/PPPoE/tunnel
-#   补丁与 0981 skb_recycler 全删、DEFAULT_PACKAGES 换成 qca-ppe-qos），
-#   切过去即失去本设备核心能力 —— 故只能"定点摘取"，不能换基础分支。
-# 做法: 只覆盖 3 个包的 Makefile / patches，源码树其余部分不动；补丁文件随本
-#   仓库保存（编译期零联网，符合 B2）。上游变更导致断言失败时**告警而非静默失效**。
-# 移除条件: 构建基线切到已含这些修复且保留 NSS 的上游分支（当前不存在，见
-#   patches/upstream/README.md）。
-install_upstream_security_fixes() {
-    local src="$BASE_PATH/patches/upstream"
-    if [ ! -d "$src" ]; then
-        # 本目录是本仓库自带的补丁素材；缺失只能是仓库不完整/被误删。
-        # 若继续构建，产物会静默包含已知 CVE —— 故这里必须硬失败，不能降级为警告。
-        echo "错误: $src 不存在，上游安全补丁素材缺失；中止构建（否则产物将含已知 CVE）" >&2
-        exit 1
-    fi
-
-    # 1) openssl 3.5.10：Makefile + **整组** patches（共 9 个）
-    #    9 个补丁里 8 个与 main 逐字节相同，只有 110-openwrt_targets.patch 随版本
-    #    变过（3.5.10 里 riscv64 改为 inherit_from linux64-riscv64）——这类"只差一个
-    #    文件"的情况最容易漏，故与 dropbear 一致，整组镜像 + 数量断言。
-    local osl="$BUILD_DIR/package/libs/openssl"
-    if [ -d "$osl" ] && [ -f "$src/openssl/Makefile" ] && [ -d "$src/openssl/patches" ]; then
-        install -Dm644 "$src/openssl/Makefile" "$osl/Makefile"
-        local n=0 p
-        for p in "$src"/openssl/patches/*.patch; do
-            [ -f "$p" ] || continue
-            install -Dm644 "$p" "$osl/patches/$(basename "$p")"
-            n=$((n + 1))
-        done
-        if grep -q '^PKG_VERSION:=3\.5\.10$' "$osl/Makefile"; then
-            if [ "$n" -ne 9 ]; then
-                echo "错误: openssl 补丁注入数 $n != 9，patches/upstream/openssl/patches 不完整" >&2
-                exit 1
-            fi
-            echo "已更新 openssl -> 3.5.10（整组 $n 个补丁，8 个 CVE）"
-            # 与 dropbear 同一防护：目标目录若残留镜像自带而本目录没有的补丁
-            # （上游改名/删除时会发生），它会继续被 OpenWrt 打进去，可能失配
-            local total
-            total=$(ls -1 "$osl"/patches/*.patch 2>/dev/null | wc -l)
-            if [ "$total" -ne "$n" ]; then
-                echo "警告: $osl/patches 仍有 $((total - n)) 个非本次注入的补丁，源包升级后可能失配:" >&2
-                for p in "$osl"/patches/*.patch; do
-                    [ -f "$src/openssl/patches/$(basename "$p")" ] || echo "        $(basename "$p")" >&2
-                done
-            fi
-        else
-            echo "错误: openssl Makefile 未含 PKG_VERSION:=3.5.10，patches/upstream/openssl 需同步上游" >&2
-            exit 1
-        fi
-    else
-        echo "警告: 未找到 $osl 或 $src/openssl/{Makefile,patches}，openssl 安全补丁未注入" >&2
-    fi
-
-    # 2) dropbear 2026.95：Makefile + **整组** patches（共 8 个）
-    #    必须整组同步，不能只挑"安全相关"的那两个：上游升 PKG_VERSION 时通常连带
-    #    改与源码行号强相关的补丁。实证（2026-12-15 CI run #97 失败）：只换
-    #    Makefile + 100/600，遗留 main 的 160-lto-jobserver.patch —— 它按 2026.94 的
-    #    Makefile.in:222 生成、且首行含 $(PLUGIN_LIBS)，而 2026.95 的 dropbear: 链接
-    #    行已去掉 $(PLUGIN_LIBS) 且位置变为 213 行 → "Hunk #1 FAILED at 222"，
-    #    package/network/services/dropbear failed to build。130 同样存在 5 行偏移
-    #    （可被 patch 的 fuzz 吸收，但同样应同步）。
-    local db="$BUILD_DIR/package/network/services/dropbear"
-    if [ -d "$db" ] && [ -f "$src/dropbear/Makefile" ] && [ -d "$src/dropbear/patches" ]; then
-        install -Dm644 "$src/dropbear/Makefile" "$db/Makefile"
-        local n=0 p
-        for p in "$src"/dropbear/patches/*.patch; do
-            [ -f "$p" ] || continue
-            install -Dm644 "$p" "$db/patches/$(basename "$p")"
-            n=$((n + 1))
-        done
-        if grep -q '^PKG_VERSION:=2026\.95$' "$db/Makefile"; then
-            if [ "$n" -eq 8 ]; then
-                echo "已更新 dropbear -> 2026.95（整组 $n 个补丁，含 root authorized_keys 权限检查修复）"
-            else
-                echo "错误: dropbear 补丁注入数 $n != 8，patches/upstream/dropbear/patches 不完整" >&2
-                exit 1
-            fi
-            # 目标目录若残留镜像自带的旧补丁（上游改名/删除时会留下），逐个点名告警：
-            # 它们会继续被 OpenWrt 打进去，可能在新版本上直接编译失败
-            local total
-            total=$(ls -1 "$db"/patches/*.patch 2>/dev/null | wc -l)
-            if [ "$total" -ne "$n" ]; then
-                echo "警告: $db/patches 仍有 $((total - n)) 个非本次注入的补丁，源包升级后可能失配:" >&2
-                for p in "$db"/patches/*.patch; do
-                    [ -f "$src/dropbear/patches/$(basename "$p")" ] || echo "        $(basename "$p")" >&2
-                done
-            fi
-        else
-            echo "错误: dropbear Makefile 未含 PKG_VERSION:=2026.95，patches/upstream/dropbear 需同步上游" >&2
-            exit 1
-        fi
-    else
-        echo "警告: 未找到 $db 或 $src/dropbear/{Makefile,patches}，dropbear 安全补丁未注入" >&2
-    fi
-
-    # 3) dnsmasq 安全补丁 001-027（同上游 2.93，实测 27/27 应用无冲突且编译通过）
-    local ds="$BUILD_DIR/package/network/services/dnsmasq"
-    if [ -d "$ds" ] && [ -d "$src/dnsmasq/patches" ]; then
-        local n=0 f
-        for f in "$src"/dnsmasq/patches/*.patch; do
-            [ -f "$f" ] || continue
-            install -Dm644 "$f" "$ds/patches/$(basename "$f")"
-            n=$((n + 1))
-        done
-        # PKG_RELEASE 4 -> 5：让 manifest / apk 版本串能区分"带安全补丁"的构建。
-        # 只针对 main 的 :=4；若上游之后已自行升到 >=5，则不再改动但必须打印实际值，
-        # 避免日志里永远写"4->5"这种与实际不符的话。
-        local rel_before rel_after
-        rel_before=$(sed -n 's/^PKG_RELEASE:=//p' "$ds/Makefile" | head -1)
-        if [ "$rel_before" = "4" ]; then
-            sed -i 's/^PKG_RELEASE:=4$/PKG_RELEASE:=5/' "$ds/Makefile"
-        fi
-        rel_after=$(sed -n 's/^PKG_RELEASE:=//p' "$ds/Makefile" | head -1)
-        if [ "$n" -eq 27 ]; then
-            [ "$rel_after" = "$rel_before" ] && [ "$rel_before" != "4" ] && \
-                echo "提示: dnsmasq PKG_RELEASE 已是 $rel_after（非 4），未改动（上游已自行升级，版本串仍可区分）"
-            echo "已注入 dnsmasq 安全补丁 $n 个（001-027），PKG_RELEASE ${rel_before}->${rel_after}"
-        else
-            echo "错误: dnsmasq 补丁注入数 $n != 27，patches/upstream/dnsmasq/patches 不完整" >&2
-            exit 1
-        fi
-    else
-        echo "警告: 未找到 $ds 或 $src/dnsmasq/patches，dnsmasq 安全补丁未注入" >&2
-    fi
-}
-
-# ---------- 恢复 feed 侧 rust 工具链包（2026-12-27）----------
-# 背景: immortalwrt/packages（及 openwrt/packages）2026-12-20 提交 3a9f8b5d
-#   ("rust: remove the Rust toolchain") 删除 lang/rust，改由构建系统自带 Rust
-#   工具链（openwrt 429ccec2 "tools/rust: add Rust host compiler"，2026-10-30）。
-#   我们的构建基线 VIKINGYFY main 冻结于 f9b0ce7(2026-10-15)，没有该工具链
-#   （无 tools/rust / include/rust-package.mk），而 luci-app-quickfile（PIN_QUICKFILE）
-#   仍依赖 feeds/packages/lang/rust，2026-12-27 CI #100 因此失败:
-#     Makefile:26: .../feeds/packages/lang/rust/rust-package.mk: No such file or directory
-# 做法: 从删除前最后一版（1d995816 "rust: update to 1.96.1"）恢复整个 lang/rust
-#   目录（7 文件 17KB）到 feeds/packages/lang/rust；须在 install_feeds 之前调用
-#   （install_feeds 首步 ./scripts/feeds update -i 会重建索引）。
-# 移除条件: 构建基线升级到含 tools/rust + include/rust-package.mk 的上游后。
-restore_rust_feed() {
-    local src="$BASE_PATH/patches/upstream/rust"
-    local dst="$BUILD_DIR/feeds/packages/lang/rust"
-
-    if [ ! -f "$src/rust-package.mk" ] || [ ! -f "$src/Makefile" ]; then
-        echo "错误: $src 缺少 rust-package.mk/Makefile，feed 侧 rust 包素材缺失；中止构建" >&2
-        exit 1
-    fi
-    if [ ! -d "$BUILD_DIR/feeds/packages" ]; then
-        echo "错误: $BUILD_DIR/feeds/packages 不存在（feeds update 未完成？）" >&2
-        exit 1
-    fi
-    if [ -f "$dst/Makefile" ] && [ -f "$dst/rust-package.mk" ]; then
-        echo "提示: $dst 已存在（feed 未移除 rust / 已恢复过），跳过"
-        return 0
-    fi
-    rm -rf "$dst"
-    mkdir -p "$dst"
-    cp -a "$src"/. "$dst"/
-    if [ ! -f "$dst/rust-package.mk" ] || [ ! -f "$dst/Makefile" ]; then
-        echo "错误: 恢复后 $dst 仍缺 rust-package.mk/Makefile" >&2
-        exit 1
-    fi
-    echo "已恢复 feeds/packages/lang/rust（1d995816，rust 1.96.1，源自 patches/upstream/rust）"
 }
 
 remove_tweaked_packages() {
