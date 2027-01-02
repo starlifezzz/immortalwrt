@@ -273,9 +273,12 @@ prune_legacy() {
 prune_stale_uwsgi_links() {
     local l base
     for l in /overlay/upper/etc/rc.d/S*uwsgi /overlay/upper/etc/rc.d/K*uwsgi; do
-        [ -e "$l" ] || continue
+        # 注意: 这些链接指向 ../init.d/uwsgi，而 /overlay/upper/etc/init.d/uwsgi
+        # 不存在（目标只在 /rom 下层）→ 是悬空符号链接；`[ -e ]` 对悬空链接为假
+        # （2027-01-02 设备实测: 仅用 -e 会全部跳过、S79uwsgi 未被清）。必须加 -L。
+        [ -L "$l" ] || [ -e "$l" ] || continue
         base=${l##*/}
-        [ -e "/rom/etc/rc.d/$base" ] && continue
+        if [ -e "/rom/etc/rc.d/$base" ] || [ -L "/rom/etc/rc.d/$base" ]; then continue; fi
         if [ -n "$DRYRUN" ]; then
             log "DRYRUN: would prune stale rc.d link: $base"
         else
